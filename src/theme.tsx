@@ -75,7 +75,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     document.documentElement.style.background = theme.bg.base;
     document.body.style.background = theme.bg.base;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme.bg.base);
+    if (meta) meta.setAttribute("content", "#FF6B43");
   }, [kind, theme]);
   return <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>;
 }
