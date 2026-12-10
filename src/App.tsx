@@ -1,6 +1,13 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import type { CSSProperties, ReactNode, ChangeEvent, FocusEvent } from "react";
 import { useGrokTheme } from "./theme";
+import { SideQuestScreen, UnlockCountdown } from "./SideQuestView";
+import {
+  THEME_BADGE_XP, QUESTIONS, activeQuestionId, answeredCount, bumpSqStreak, dailyPending, emptySq, gainFor,
+  mergeSq, newlyCompletedThemes, nextBonusId, normSq, questShareLines, questionById, shownSqStreak,
+  themeById, withDaily,
+} from "./sidequest";
+import type { SideQuestState } from "./sidequest";
 
 type CardType = "hook" | "idea" | "example" | "try" | "quiz" | "recap";
 interface Choice { q?: string; stem?: string; options: string[]; correct: number }
@@ -263,11 +270,14 @@ interface Store {
   // новое в v2 (необязательные поля, у старых сохранений они просто пустые)
   skip: Record<string, string>; opened: Record<string, number>; own: Record<string, string>; focus: boolean;
   seedV: number; revs: string[];
+  // v6: побочный квест «Вопросы о себе». У старых сохранений поля нет — normStore подставляет пустое, XP не трогает.
+  sq: SideQuestState;
 }
 const STORE_KEY = "kniga-lenta-v1";
-const EMPTY: Store = { xp: 0, streak: 0, last: "", days: [], seen: {}, done: {}, quiz: {}, tried: {}, saved: [], want: [], pos: null, skip: {}, opened: {}, own: {}, focus: true, seedV: 0, revs: [] };
+const EMPTY: Store = { xp: 0, streak: 0, last: "", days: [], seen: {}, done: {}, quiz: {}, tried: {}, saved: [], want: [], pos: null, skip: {}, opened: {}, own: {}, focus: true, seedV: 0, revs: [], sq: emptySq() };
 
-const REV = "v5";
+const APP_VERSION = "1.1.0";
+const REV = "v6";
 function normStore(o: unknown): Store | null {
   if (!o || typeof o !== "object") return null;
   const s: Store = { ...EMPTY, ...(o as Partial<Store>) };
@@ -278,6 +288,7 @@ function normStore(o: unknown): Store | null {
   if (typeof s.xp !== "number") s.xp = 0;
   const bag = s as unknown as Record<string, unknown>;
   ["seen", "done", "quiz", "tried", "skip", "opened", "own"].forEach((f) => { if (!bag[f] || typeof bag[f] !== "object") bag[f] = {}; });
+  s.sq = normSq((o as { sq?: unknown }).sq);
   return s;
 }
 // Слияние «берём максимум»: ничего не уменьшает. Используется для базовой точки, для кода прогресса и для зеркала IndexedDB.
@@ -304,6 +315,7 @@ function mergeStores(a: Store, b: Store): Store {
     want: [...a.want, ...b.want.filter((x) => a.want.indexOf(x) < 0)],
     pos: a.pos || b.pos, skip, opened: { ...b.opened, ...a.opened }, own, focus: a.focus,
     seedV: Math.max(a.seedV, b.seedV), revs: [...a.revs, ...b.revs.filter((x) => a.revs.indexOf(x) < 0)],
+    sq: mergeSq(a.sq || emptySq(), b.sq || emptySq(), dayStr(0)),
   };
 }
 function answerIdx(c: Card): number { return c.t === "quiz" ? (c.correct as number) : c.end ? c.end.correct : c.ask ? c.ask.correct : 0; }
@@ -328,6 +340,7 @@ function makeFloor(): Store {
   f.own["focus:1:1"] = "постоянные скачки внимания, особенно если что то цепляет и отвлекаешься основного процесса и потом про него забываешь";
   f.want = ["n6", "n8", "n9", "f4"];
   f.pos = { book: "thoughts", ep: 3, i: 3 };
+  f.sq = emptySq();
   return f;
 }
 
@@ -338,6 +351,8 @@ function loadStore(): Store {
     if (raw) { const n = normStore(JSON.parse(raw)); if (n) s = n; }
   } catch (e) { /* хранилище недоступно */ }
   s = { ...mergeStores(s, makeFloor()), seedV: 1 };
+  const sq = withDaily(s.sq, dayStr(0));
+  if (sq !== s.sq) s = { ...s, sq };
   return s;
 }
 function encodeStore(s: Store): string { return JSON.stringify(s); }
@@ -466,6 +481,8 @@ function buildSummary(s: Store, extra?: string): string {
   }
   const want = s.want.map((id) => BOOKS.find((b) => b.id === id)).filter((b): b is Book => !!b && !b.episodes).map((b) => "«" + b.title + "»");
   L.push("");
+  questShareLines(s.sq || emptySq(), dayStr(0)).forEach((line) => L.push(line));
+  L.push("");
   L.push("Хочу следующей: " + (want.length ? want.join(", ") : "пока не выбрал"));
   L.push("Фокус-режим: " + (s.focus ? "включён" : "выключен"));
   if (extra) { L.push(""); L.push(extra); }
@@ -488,6 +505,7 @@ const CSS =
   ".kl-btn{cursor:pointer;font-family:inherit;-webkit-tap-highlight-color:transparent;transition:transform .12s ease,opacity .12s ease,background .2s ease}" +
   ".kl-btn:active{transform:scale(.96)}" +
   ".kl-in{font-family:inherit;font-size:16px;outline:none}" +
+  ".kl-area{font-family:inherit;font-size:17px;line-height:24px;outline:none}" +
   "@media (prefers-reduced-motion: reduce){.kl-a{animation:none!important}.kl-btn{transition:none}}";
 
 function Ring(p: { pct: number; size: number; stroke: number; color: string; track: string; children?: ReactNode }) {
@@ -576,7 +594,9 @@ type View =
   | { n: "main" }
   | { n: "book"; b: string }
   | { n: "deck"; b: string; e: number; i: number }
-  | { n: "done"; b: string; e: number };
+  | { n: "done"; b: string; e: number }
+  | { n: "quest"; fromBook: boolean }
+  | { n: "journal"; fromBook: boolean };
 
 export default function App() {
   const th = useGrokTheme();
@@ -606,7 +626,18 @@ export default function App() {
   const [more, setMore] = useState<boolean>(false);
   const canSave = useMemo(storageWorks, []);
   const goRef = useRef<(d: number) => void>(() => {});
+  const [minute, setMinute] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setMinute((n) => n + 1), 30000);
+    return () => window.clearInterval(id);
+  }, []);
   const today = dayStr(0);
+  useEffect(() => {
+    setS((s) => {
+      const sq = withDaily(s.sq, today);
+      return sq === s.sq ? s : { ...s, sq };
+    });
+  }, [today, minute]);
 
   useEffect(() => {
     const json = encodeStore(S);
@@ -629,7 +660,11 @@ export default function App() {
         const raw = await idbGet();
         idbOk = true;
         const o = raw ? decodeStore(raw) : null;
-        if (o && alive) setS((s) => mergeStores(s, o));
+        if (o && alive) setS((s) => {
+          const merged = mergeStores(s, o);
+          const sq = withDaily(merged.sq, dayStr(0));
+          return sq === merged.sq ? merged : { ...merged, sq };
+        });
       } catch (e) { idbOk = false; }
       idbReady.current = true;
       let persisted: boolean | null = null;
@@ -769,8 +804,48 @@ export default function App() {
     if (first) flashXp(5);
     showToast(text ? "Записано в «Мои мысли»" : "Строка убрана");
   }
+  function answerQuest(id: string, text: string, pick: string | undefined, fast: boolean) {
+    const written = text.trim();
+    let gained = 0;
+    let badge = "";
+    setS((s) => {
+      if (s.sq.answers[id]) return s;
+      const base = gainFor(written);
+      const answers = { ...s.sq.answers, [id]: { at: today, text: written, pick, fast, xp: base, history: [] } };
+      const fresh = newlyCompletedThemes(answers, s.sq.badges);
+      gained = base + fresh.length * THEME_BADGE_XP;
+      const theme = fresh[0] ? themeById(fresh[0]) : undefined;
+      if (theme) badge = theme.name;
+      const sq = bumpSqStreak({ ...s.sq, answers, badges: [...s.sq.badges, ...fresh] }, today);
+      return { ...s, xp: s.xp + gained, sq };
+    });
+    if (gained) flashXp(gained);
+    if (badge) showToast("Значок: " + badge);
+    buzz();
+  }
+  function takeBonus() {
+    setS((s) => {
+      if (activeQuestionId(s.sq)) return s;
+      const id = nextBonusId(s.sq);
+      if (!id) return s;
+      return { ...s, sq: { ...s.sq, bonusIds: [...s.sq.bonusIds, id].slice(0, 2) } };
+    });
+    buzz();
+  }
+  function revisitQuest(id: string, same: boolean, text: string) {
+    const written = text.trim();
+    setS((s) => {
+      const a = s.sq.answers[id];
+      if (!a) return s;
+      if ((a.history || []).some((h) => h.at === today)) return s;
+      const history = [...a.history, { at: today, same, text: same ? "" : written }].slice(-12);
+      return { ...s, sq: { ...s.sq, revisitDay: today, revisitId: id, answers: { ...s.sq.answers, [id]: { ...a, history } } } };
+    });
+    showToast(same ? "Оставил как было" : "Новый ответ в истории");
+    buzz();
+  }
   async function shareProgress() {
-    const text = buildSummary(S, "Служебное: версия " + REV + ", сводка собрана в " + new Date().toTimeString().slice(0, 8) + ", последняя запись в память " + (saveInfo.at || "—") + (saveInfo.ok === false ? " НЕ удалась" : saveInfo.ok ? " удалась" : "") + ", IndexedDB " + (diag.idb === null ? "?" : diag.idb ? "ок" : "нет"));
+    const text = buildSummary(S, "Служебное: версия " + APP_VERSION + " (" + REV + "), сводка собрана в " + new Date().toTimeString().slice(0, 8) + ", последняя запись в память " + (saveInfo.at || "—") + (saveInfo.ok === false ? " НЕ удалась" : saveInfo.ok ? " удалась" : "") + ", IndexedDB " + (diag.idb === null ? "?" : diag.idb ? "ок" : "нет"));
     setShareText(text);
     const nav = navigator as unknown as { share?: (d: { title?: string; text?: string }) => Promise<void>; clipboard?: { writeText: (t: string) => Promise<void> } };
     if (typeof nav.share === "function") {
@@ -872,6 +947,26 @@ export default function App() {
       </div>
     );
   }
+  function questCard() {
+    const pending = dailyPending(S.sq);
+    const q = pending ? questionById(S.sq.dailyId) : undefined;
+    const theme = q ? themeById(q.theme) : undefined;
+    const st = shownSqStreak(S.sq, today);
+    const nAns = answeredCount(S.sq);
+    return (
+      <button type="button" className="kl-btn" onClick={() => setView({ n: "quest", fromBook: false })} style={{ width: "100%", textAlign: "left", border: "none", borderRadius: 26, background: "#D1A038", color: "#2A1E05", padding: "18px 18px 16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase" }}>Вопросы о себе</div>
+          {pending ? <span style={{ background: "#FF7A1A", color: "#fff", borderRadius: 99, padding: "4px 9px", fontSize: 12, fontWeight: 800 }}>новый</span> : null}
+        </div>
+        <div style={{ fontSize: 22, lineHeight: "28px", fontWeight: 800, marginTop: 8, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{pending && q ? "🗝 " + q.text : "🗝 Вопрос дня"}</div>
+        <div style={{ fontSize: 14, fontWeight: 700, marginTop: 8, lineHeight: "20px" }}>
+          {(theme ? theme.emoji + " " + theme.name + " · " : "") + "серия " + st + " " + plural(st, ["день", "дня", "дней"]) + " · " + nAns + " из " + QUESTIONS.length}
+        </div>
+        <UnlockCountdown prefix={pending ? "Следующий откроется через " : "Новый вопрос через "} style={{ display: "block", marginTop: 6, fontSize: 14, fontWeight: 700 }} />
+      </button>
+    );
+  }
 
   // ============ СЕГОДНЯ ============
   function renderToday() {
@@ -895,6 +990,8 @@ export default function App() {
             <button className="kl-btn" onClick={() => { setTab("profile"); shareProgress(); }} style={{ flex: "none", border: "none", borderRadius: 12, background: th.fill.primary, color: th.text.onPrimary, padding: "9px 14px", fontSize: 14, fontWeight: 700 }}>Поделиться</button>
           </div>
         ) : null}
+        {!cont ? <div style={{ marginTop: 16 }}>{questCard()}</div> : null}
+
         {cont && contEp ? (
           <div style={{ marginTop: 16, borderRadius: 26, background: cont.b.hue, color: cont.b.ink, padding: "22px 20px 20px", position: "relative", overflow: "hidden" }}>
             <div style={{ position: "absolute", right: -50, top: -50, width: 170, height: 170, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
@@ -907,9 +1004,9 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <div style={{ marginTop: 16, background: th.fill.accentSubtle, borderRadius: 22, padding: 18, fontSize: 17, lineHeight: "24px", fontWeight: 600 }}>
-            Все эпизоды пройдены. Загляни в «Мои мысли» и повтори лучшее. Новые книги скоро.
-            <button className="kl-btn" onClick={() => setTab("saved")} style={{ ...bigBtn, marginTop: 14, background: th.fill.primary, color: th.text.onPrimary, fontSize: 17 }}>Открыть «Мои мысли»</button>
+          <div style={{ marginTop: 12, fontSize: 15, lineHeight: "21px", color: th.text.secondary }}>
+            Колоды пройдены. Вопрос дня — повод заглянуть завтра.{" "}
+            <button type="button" className="kl-btn" onClick={() => setTab("saved")} style={{ border: "none", background: "transparent", color: th.text.accent, fontWeight: 700, padding: 0, fontSize: 15 }}>Мои мысли</button>
           </div>
         )}
 
@@ -918,6 +1015,7 @@ export default function App() {
           {weekStrip()}
         </div>
 
+        {cont ? <div style={{ marginTop: 14 }}>{questCard()}</div> : null}
         <div style={{ marginTop: 14 }}>{switchRow(S.focus, toggleFocus, "Фокус-режим", "Только карточка и полоска-подсказка темпа")}</div>
         <div style={{ marginTop: 14 }}>{ideaOfDay()}</div>
       </div>
@@ -1077,6 +1175,14 @@ export default function App() {
           <div style={{ marginTop: 16 }}>{weekStrip()}</div>
         </div>
 
+        <button type="button" className="kl-btn" onClick={() => setView({ n: "quest", fromBook: false })} style={{ width: "100%", textAlign: "left", marginTop: 14, border: "1px solid " + th.border.default, background: th.bg.subtle, color: th.text.primary, borderRadius: 18, padding: "14px 16px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+          <div>
+            <div style={{ fontSize: 17, fontWeight: 800 }}>🗝 Вопросы о себе</div>
+            <div style={{ fontSize: 13, color: th.text.secondary, marginTop: 3 }}>{answeredCount(S.sq) + " из " + QUESTIONS.length + " · серия квеста " + shownSqStreak(S.sq, today) + " " + plural(shownSqStreak(S.sq, today), ["день", "дня", "дней"])}</div>
+          </div>
+          {dailyPending(S.sq) ? <span style={{ background: "#FF7A1A", color: "#fff", borderRadius: 99, padding: "4px 9px", fontSize: 12, fontWeight: 800, flex: "none" }}>новый</span> : <span style={{ fontSize: 20, color: th.text.tertiary }}>›</span>}
+        </button>
+
         <div style={{ fontSize: 18, fontWeight: 800, marginTop: 24 }}>В процессе</div>
         {started.length > 0 ? (
           <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
@@ -1136,8 +1242,8 @@ export default function App() {
           {"Диагностика: память браузера — " + (canSave ? "работает" : "недоступна") + "; IndexedDB — " + (diag.idb === null ? "проверяю" : diag.idb ? "работает" : "недоступна") + "; постоянное хранение — " + (diag.persisted === null ? "неизвестно" : diag.persisted ? "разрешено" : "не разрешено") + "; версии страницы, видевшие эти данные: " + (S.revs.length ? S.revs.join(", ") : "—") + "; адрес: " + (function () { try { return location.origin; } catch (e) { return "—"; } })()}
         </div>
         <div style={{ marginTop: 24, fontSize: 13, lineHeight: "19px", color: th.text.tertiary, textAlign: "center" }}>
-          {canSave ? "Прогресс, серия и звёзды хранятся на этом устройстве." : "В этом окне прогресс не сохраняется после закрытия. Открой страницу в браузере."}
-          <br />Сделано Grok Bot, 9 декабря 2026.
+          {canSave ? "Прогресс, серия, звёзды и ответы на вопросы хранятся на этом устройстве." : "В этом окне прогресс не сохраняется после закрытия. Открой страницу в браузере."}
+          <br />{"Версия " + APP_VERSION + " · 10 декабря 2026"}
         </div>
       </div>
     );
@@ -1169,6 +1275,15 @@ export default function App() {
         <div style={{ fontSize: 13, color: th.text.secondary, marginTop: 10, lineHeight: "19px" }}>{b.full}</div>
         {b.kind === "fic" ? <div style={{ marginTop: 8, display: "inline-block", fontSize: 12, fontWeight: 700, letterSpacing: ".04em", background: th.fill.accentSubtle, color: th.text.primary, borderRadius: 99, padding: "4px 10px" }}>Тизер без спойлеров: дальше — читай книгу целиком</div> : null}
           <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 6 }}>{st.seen + " из " + st.total + " карточек · " + st.doneEps + " из " + st.eps + " эпизодов"}</div>
+        {b.id === "n6" ? (
+          <button type="button" className="kl-btn" onClick={() => setView({ n: "quest", fromBook: true })} style={{ width: "100%", textAlign: "left", marginTop: 14, border: "none", borderRadius: 18, background: b.hue, color: b.ink, padding: "16px 16px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <div style={{ fontSize: 18, fontWeight: 800 }}>🗝 Вопросы о себе</div>
+              {dailyPending(S.sq) ? <span style={{ background: "#FF7A1A", color: "#fff", borderRadius: 99, padding: "4px 9px", fontSize: 12, fontWeight: 800 }}>новый</span> : null}
+            </div>
+            <div style={{ fontSize: 14, marginTop: 6, lineHeight: "20px" }}>По мотивам этой книги. Один вопрос в день — свои вопросы, не цитаты.</div>
+          </button>
+        ) : null}
         <div style={{ marginTop: 14 }}>{switchRow(S.focus, toggleFocus, "Фокус-режим", "Скроет всё лишнее, пока идёт эпизод")}</div>
         <div style={{ display: "grid", gap: 10, marginTop: 14 }}>
           {eps.map((ep, ei) => {
@@ -1546,6 +1661,22 @@ export default function App() {
   if (view.n === "book") body = renderBook(view.b);
   else if (view.n === "deck") body = renderDeck(view);
   else if (view.n === "done") body = renderDone(view.b, view.e);
+  else if (view.n === "quest" || view.n === "journal") body = (
+    <SideQuestScreen
+      mode={view.n === "journal" ? "journal" : "quest"}
+      sq={S.sq}
+      today={today}
+      onBack={() => {
+        if (view.n === "journal") setView({ n: "quest", fromBook: view.fromBook });
+        else if (view.fromBook) setView({ n: "book", b: "n6" });
+        else setView({ n: "main" });
+      }}
+      onJournal={() => { if (view.n === "quest") setView({ n: "journal", fromBook: view.fromBook }); }}
+      onAnswer={answerQuest}
+      onBonus={takeBonus}
+      onRevisit={revisitQuest}
+    />
+  );
   else if (tab === "shelf") body = renderShelf();
   else if (tab === "saved") body = renderSaved();
   else if (tab === "profile") body = renderProfile();
@@ -1570,7 +1701,8 @@ export default function App() {
         {hideTabs ? null : (
           <div style={{ maxWidth: 480, margin: "0 auto", display: "flex" }}>
             {tabs.map((t) => {
-              const active = view.n === "main" ? tab === t.id : (view.n === "book" || view.n === "done") && tab === t.id;
+              const sub = view.n === "book" || view.n === "done" || view.n === "quest" || view.n === "journal";
+              const active = view.n === "main" ? tab === t.id : sub && tab === t.id;
               return (
                 <button key={t.id} className="kl-btn" onClick={() => { setTab(t.id); setPeek(null); setView({ n: "main" }); }} aria-label={t.label} aria-current={active ? "page" : undefined} style={{ flex: 1, border: "none", background: "transparent", color: active ? th.text.primary : th.text.tertiary, padding: "6px 0 2px", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, position: "relative" }}>
                   <TabIcon name={t.id} color={active ? th.text.primary : th.text.tertiary} />

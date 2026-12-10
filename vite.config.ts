@@ -9,7 +9,9 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
+      // autoUpdate + skipWaiting: новая версия ставится сама и подхватывается при следующем открытии.
       registerType: "autoUpdate",
+      injectRegister: null,
       includeAssets: ["favicon.ico", "favicon-32.png", "apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png"],
       manifest: {
         name: "Лента идей",
@@ -31,6 +33,8 @@ export default defineConfig({
         ],
       },
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
         globPatterns: ["**/*.{js,css,html,svg,png,webmanifest}"],
         navigateFallback: "index.html",
         navigateFallbackDenylist: [/^\/lenta-idey\/assets\//],
