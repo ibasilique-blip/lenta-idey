@@ -8,23 +8,15 @@ import {
   themeById, withDaily,
 } from "./sidequest";
 import type { SideQuestState } from "./sidequest";
-
-type CardType = "hook" | "idea" | "example" | "try" | "quiz" | "recap";
-interface Choice { q?: string; stem?: string; options: string[]; correct: number }
-interface Card {
-  t: CardType; head?: string; text: string; options?: string[]; correct?: number; why?: string; points?: string[]; note?: string; cta?: string;
-  q?: string;                                   // «Мысль»: вопрос-крючок, мысль открывается тапом
-  end?: { stem: string; options: string[]; correct: number }; // «Своими словами»: выбери концовку мысли
-  ask?: { q: string; options: string[]; correct: number };    // «Пример»: угадай, что было дальше
-  ownPrompt?: string;                           // подсказка в поле «своими словами» на карточке-итоге
-  flip?: { ctx?: string; a: string; b: string };              // «Пример»: переверни карточку
-}
-interface Episode { title: string; tease: string; cards: Card[] }
-interface Book { id: string; title: string; full?: string; author: string; kind: "nf" | "fic"; hue: string; ink: string; track: string; blurb: string; episodes?: Episode[] }
+import { DECKS_12, SOON_12 } from "./decks12";
+import {
+  TAG_NAME, focusSeconds, gainEp, gainOpen, gainOwn, gainQuiz, gainSeen, gainTry, isBoss, scoreMulti, soonPitch,
+} from "./model";
+import type { Book, Card, CardType, Episode, StepQ } from "./model";
 
 // ============ ДАННЫЕ: чтобы добавить книгу, допиши объект в конец BOOKS ============
 // Важно для сохранённого прогресса: не меняй порядок книг, эпизодов и карточек внутри готовых колод — ключи прогресса строятся по их номерам.
-const BOOKS: Book[] = [
+const BOOK_SEED: Book[] = [
   {
     id: "focus", title: "Украденный фокус", author: "Йоханн Хари", kind: "nf",
     full: "Украденный фокус. Почему мы страдаем от дефицита внимания и как сосредоточиться на самом важном",
@@ -227,7 +219,7 @@ const BOOKS: Book[] = [
   {
     id: "f4", title: "Совершенство", author: "Винченцо Латронико", kind: "fic",
     full: "Совершенство. Тизер без спойлеров",
-    hue: "#B0577A", ink: "#FFF1F5", track: "rgba(255,255,255,0.25)",
+    hue: "#B0577A", ink: "#FFF1F5", track: "rgba(255,255,255,0.25)", tag: "тизер",
     blurb: "Роман о поколении, которое строит идеальную жизнь",
     episodes: [
       { title: "Тизер без спойлеров", tease: "Шесть карточек, чтобы решить, читать ли роман.", cards: [
@@ -243,6 +235,10 @@ const BOOKS: Book[] = [
   { id: "f5", title: "Короткие интервью с подонками", author: "Дэвид Фостер Уоллес", kind: "fic", hue: "#B8893A", ink: "", track: "", blurb: "" },
   { id: "f6", title: "Почти 100 привидений", author: "Павел Пако", kind: "fic", hue: "#6E7D4F", ink: "", track: "", blurb: "" },
 ];
+export const BOOKS: Book[] = BOOK_SEED.map((b) => DECKS_12[b.id] ?? b).concat(SOON_12);
+function bookOfKey(k: string): Book | undefined {
+  return BOOKS.find((b) => b.id === k.split(":")[0]);
+}
 
 // ============ ТИПЫ КАРТОЧЕК ============
 interface TStyle { name: string; bg: string; ink: string; accent: string }
@@ -253,6 +249,11 @@ const TYPE: Record<CardType, TStyle> = {
   try: { name: "Попробуй сегодня", bg: "#FF8F5E", ink: "#2B1206", accent: "#2B1206" },
   quiz: { name: "Проверка", bg: "#E3DBF8", ink: "#1E1538", accent: "#5B3CC4" },
   recap: { name: "Итог", bg: "#FFD166", ink: "#2A2118", accent: "#2A2118" },
+  gloss: { name: "Словарь", bg: "#E7F0FA", ink: "#102033", accent: "#1D5C99" },
+  duel: { name: "Дуэль", bg: "#F8E4D8", ink: "#2A140C", accent: "#C2410C" },
+  myth: { name: "Миф или наука", bg: "#E7F6D8", ink: "#1A2B12", accent: "#3F6B2A" },
+  now: { name: "Попробуй сейчас", bg: "#F6C445", ink: "#2B1206", accent: "#2B1206" },
+  steps: { name: "Разбор", bg: "#D9E4F5", ink: "#142033", accent: "#1E4E8C" },
 };
 const WORDS: TStyle = { name: "Своими словами", bg: "#FFDCE8", ink: "#3A1226", accent: "#B02A5B" };
 function styleOf(c: Card): TStyle { return c.end ? WORDS : TYPE[c.t]; }
@@ -265,7 +266,7 @@ const CARD_SECONDS = 90;
 interface Store {
   xp: number; streak: number; last: string; days: string[];
   seen: Record<string, number>; done: Record<string, string>;
-  quiz: Record<string, { a: number; ok: boolean }>; tried: Record<string, string>;
+  quiz: Record<string, { a: number; ok: boolean; picks?: number[]; xp?: number }>; tried: Record<string, string>;
   saved: string[]; want: string[]; pos: { book: string; ep: number; i: number } | null;
   // новое в v2 (необязательные поля, у старых сохранений они просто пустые)
   skip: Record<string, string>; opened: Record<string, number>; own: Record<string, string>; focus: boolean;
@@ -276,8 +277,8 @@ interface Store {
 const STORE_KEY = "kniga-lenta-v1";
 const EMPTY: Store = { xp: 0, streak: 0, last: "", days: [], seen: {}, done: {}, quiz: {}, tried: {}, saved: [], want: [], pos: null, skip: {}, opened: {}, own: {}, focus: true, seedV: 0, revs: [], sq: emptySq() };
 
-const APP_VERSION = "1.1.0";
-const REV = "v6";
+const APP_VERSION = "1.2.0";
+const REV = "v7";
 function normStore(o: unknown): Store | null {
   if (!o || typeof o !== "object") return null;
   const s: Store = { ...EMPTY, ...(o as Partial<Store>) };
@@ -424,7 +425,16 @@ function levelOf(xp: number): { n: number; name: string; from: number; to: numbe
   const to = n + 1 < LEVELS.length ? LEVELS[n + 1] : LEVELS[n] + 600;
   return { n: n + 1, name: LEVEL_NAMES[n], from: LEVELS[n], to };
 }
-function mins(cards: number): string { return "≈ " + Math.max(1, Math.round(cards * 0.5)) + " мин"; }
+function mins(cards: number, boss?: boolean): string { return "≈ " + Math.max(1, Math.round(cards * (boss ? 0.9 : 0.5))) + " мин"; }
+function reducedMotion(): boolean {
+  try { return window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) { return false; }
+}
+function pilotKicker(b: Book, eps: number): string {
+  if (b.kind === "fic") return "Художка · тизер без спойлеров";
+  const ep = eps + " " + plural(eps, ["эпизод", "эпизода", "эпизодов"]);
+  if (!b.tag) return "Нон-фикшн · " + ep;
+  return "Нон-фикшн · " + TAG_NAME[b.tag] + " · " + ep;
+}
 function fontFor(len: number): number { return len <= 110 ? 26 : len <= 190 ? 23 : len <= 270 ? 20 : 18; }
 function buzz() { try { const n = navigator as unknown as { vibrate?: (p: number) => boolean }; if (n.vibrate) n.vibrate(8); } catch (e) { /* нет вибрации */ } }
 
@@ -564,18 +574,20 @@ function Confetti() {
 }
 
 // ============ ПРИЛОЖЕНИЕ ============
-function FocusTimer(p: { color: string }) {
+function FocusTimer(p: { color: string; seconds?: number }) {
   const th = useGrokTheme();
+  const total = p.seconds && p.seconds > 0 ? p.seconds : CARD_SECONDS;
   const [el, setEl] = useState<number>(0);
+  const calm = useMemo(reducedMotion, []);
   useEffect(() => {
     const t0 = Date.now();
-    const id = setInterval(() => setEl((Date.now() - t0) / 1000), 250);
-    return () => clearInterval(id);
+    const id = window.setInterval(() => setEl((Date.now() - t0) / 1000), 250);
+    return () => window.clearInterval(id);
   }, []);
-  const left = Math.max(0, CARD_SECONDS - el);
+  const left = Math.max(0, total - el);
   const secs = Math.ceil(left);
   const late = left <= 15;
-  const label = el < 6 ? "Фокус: " + CARD_SECONDS + " с" : left > 0 ? "Осталось" : "Время вышло — дочитай спокойно";
+  const label = el < 6 ? "Фокус: " + total + " с" : left > 0 ? "Осталось" : "Время вышло — дочитай спокойно";
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 6 }}>
@@ -583,8 +595,34 @@ function FocusTimer(p: { color: string }) {
         <span style={{ fontSize: 22, fontWeight: 800, color: th.text.primary }}>{left > 0 ? secs + " с" : ""}</span>
       </div>
       <div style={{ height: 12, borderRadius: 99, background: th.fill.secondary, overflow: "hidden" }}>
-        <div style={{ height: "100%", width: (left / CARD_SECONDS) * 100 + "%", background: late ? "#F2A31B" : p.color, borderRadius: 99, transition: "width .3s linear, background .8s ease" }} />
+        <div style={{ height: "100%", width: (left / total) * 100 + "%", background: late ? "#F2A31B" : p.color, borderRadius: 99, transition: calm ? "none" : "width .3s linear, background .8s ease" }} />
       </div>
+    </div>
+  );
+}
+function NowTimer(p: { seconds: number; ink: string }) {
+  const calm = useMemo(reducedMotion, []);
+  const [left, setLeft] = useState<number | null>(null);
+  useEffect(() => {
+    if (left === null || left <= 0) return;
+    const id = window.setInterval(() => setLeft((s) => (s === null || s <= 1 ? 0 : s - 1)), 1000);
+    return () => window.clearInterval(id);
+  }, [left]);
+  const running = left !== null && left > 0;
+  const done = left === 0;
+  const shown = left === null ? p.seconds : left;
+  return (
+    <div style={{ marginTop: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+        <span style={{ fontSize: 14, fontWeight: 800 }}>{done ? "Время вышло" : running ? "Идёт" : calm ? "Можно без анимации" : "Таймер по желанию"}</span>
+        <span aria-live="polite" style={{ fontSize: 28, fontWeight: 800 }}>{shown + " с"}</span>
+      </div>
+      <div style={{ height: 10, borderRadius: 99, background: "rgba(43,18,6,0.15)", overflow: "hidden", marginTop: 8 }}>
+        <div style={{ height: "100%", width: ((p.seconds - shown) / p.seconds) * 100 + "%", background: p.ink, borderRadius: 99, transition: calm ? "none" : "width 1s linear" }} />
+      </div>
+      {left === null ? (
+        <button type="button" className="kl-btn" onClick={() => setLeft(p.seconds)} style={{ marginTop: 12, width: "100%", border: "2px solid rgba(43,18,6,0.35)", borderRadius: 16, padding: "12px 10px", fontSize: 16, fontWeight: 800, background: "transparent", color: p.ink }}>{"Старт " + p.seconds + " с"}</button>
+      ) : null}
     </div>
   );
 }
@@ -613,6 +651,7 @@ export default function App() {
   const [peek, setPeek] = useState<string | null>(null);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [hookAns, setHookAns] = useState<Record<string, number>>({});
+  const [multi, setMulti] = useState<Record<string, number[]>>({});
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [shareText, setShareText] = useState<string>("");
   const [code, setCode] = useState<string>("");
@@ -684,12 +723,13 @@ export default function App() {
     const k = deckKey;
     const b = view.b, e = view.e, i = view.i;
     const fresh = !S.seen[k];
+    const add = gainSeen(bookOfKey(b));
     setS((s) => {
       const pos = { book: b, ep: e, i };
       if (s.seen[k]) return { ...s, pos };
-      return bump({ ...s, xp: s.xp + 5, pos, seen: { ...s.seen, [k]: 1 } });
+      return bump({ ...s, xp: s.xp + add, pos, seen: { ...s.seen, [k]: 1 } });
     });
-    if (fresh) flashXp(5);
+    if (fresh) flashXp(add);
   }, [deckKey]);
 
   useEffect(() => {
@@ -754,7 +794,8 @@ export default function App() {
   }
   function finishEp(bid: string, e: number) {
     const k = bid + ":" + e;
-    setS((s) => (s.done[k] ? s : bump({ ...s, xp: s.xp + 25, done: { ...s.done, [k]: today } })));
+    const add = gainEp(find(bid));
+    setS((s) => (s.done[k] ? s : bump({ ...s, xp: s.xp + add, done: { ...s.done, [k]: today } })));
     setView({ n: "done", b: bid, e });
   }
   goRef.current = (d: number) => {
@@ -766,19 +807,27 @@ export default function App() {
     setDir(d); setView({ n: "deck", b: view.b, e: view.e, i: ni });
   };
   function answer(k: string, a: number, ok: boolean) {
+    const xp = gainQuiz(bookOfKey(k), ok);
     buzz();
-    setS((s) => (s.quiz[k] ? s : bump({ ...s, xp: s.xp + (ok ? 10 : 2), quiz: { ...s.quiz, [k]: { a, ok } } })));
-    if (!S.quiz[k]) flashXp(ok ? 10 : 2);
+    setS((s) => (s.quiz[k] ? s : bump({ ...s, xp: s.xp + xp, quiz: { ...s.quiz, [k]: { a, ok, xp } } })));
+    if (!S.quiz[k]) flashXp(xp);
+  }
+  function commitScore(k: string, a: number, ok: boolean, xp: number, picks: number[]) {
+    buzz();
+    setS((s) => (s.quiz[k] ? s : bump({ ...s, xp: s.xp + xp, quiz: { ...s.quiz, [k]: { a, ok, xp, picks } } })));
+    if (!S.quiz[k]) flashXp(xp);
   }
   function openCard(k: string) {
+    const xp = gainOpen(bookOfKey(k));
     buzz();
-    setS((s) => (s.opened[k] ? s : bump({ ...s, xp: s.xp + 3, opened: { ...s.opened, [k]: 1 } })));
-    if (!S.opened[k]) flashXp(3);
+    setS((s) => (s.opened[k] ? s : bump({ ...s, xp: s.xp + xp, opened: { ...s.opened, [k]: 1 } })));
+    if (!S.opened[k]) flashXp(xp);
   }
   function takeIt(k: string) {
+    const xp = gainTry(bookOfKey(k));
     buzz();
-    setS((s) => (s.tried[k] || s.skip[k] ? s : bump({ ...s, xp: s.xp + 5, tried: { ...s.tried, [k]: today } })));
-    if (!S.tried[k] && !S.skip[k]) flashXp(5);
+    setS((s) => (s.tried[k] || s.skip[k] ? s : bump({ ...s, xp: s.xp + xp, tried: { ...s.tried, [k]: today } })));
+    if (!S.tried[k] && !S.skip[k]) flashXp(xp);
   }
   function skipIt(k: string) {
     setS((s) => (s.tried[k] || s.skip[k] ? s : { ...s, skip: { ...s.skip, [k]: today } }));
@@ -796,12 +845,13 @@ export default function App() {
   function saveOwn(k: string) {
     const text = (draft[k] !== undefined ? draft[k] : S.own[k] || "").trim();
     const first = !S.own[k] && !!text;
+    const xp = gainOwn(bookOfKey(k));
     setS((s) => {
       const own = { ...s.own };
       if (text) own[k] = text; else delete own[k];
-      return first ? bump({ ...s, xp: s.xp + 5, own }) : { ...s, own };
+      return first ? bump({ ...s, xp: s.xp + xp, own }) : { ...s, own };
     });
-    if (first) flashXp(5);
+    if (first) flashXp(xp);
     showToast(text ? "Записано в «Мои мысли»" : "Строка убрана");
   }
   function answerQuest(id: string, text: string, pick: string | undefined, fast: boolean) {
@@ -999,7 +1049,7 @@ export default function App() {
               <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.85 }}>{doneToday > 0 ? "Ещё одна порция" : started ? "Продолжаем" : "Порция на сегодня"}</div>
               <div style={{ fontSize: 28, lineHeight: "31px", fontWeight: 800, marginTop: 10 }}>{contEp.title}</div>
               <div style={{ fontSize: 15, opacity: 0.9, marginTop: 8, lineHeight: "21px" }}>{contEp.tease}</div>
-              <div style={{ fontSize: 14, opacity: 0.85, marginTop: 10 }}>{cont.b.title + " · эпизод " + (cont.e + 1) + " · " + contEp.cards.length + " " + plural(contEp.cards.length, ["карточка", "карточки", "карточек"]) + " · " + mins(contEp.cards.length)}</div>
+              <div style={{ fontSize: 14, opacity: 0.85, marginTop: 10 }}>{cont.b.title + " · эпизод " + (cont.e + 1) + " · " + contEp.cards.length + " " + plural(contEp.cards.length, ["карточка", "карточки", "карточек"]) + " · " + mins(contEp.cards.length, isBoss(cont.b))}</div>
               <button className="kl-btn" onClick={() => openDeck(cont.b.id, cont.e)} style={{ ...bigBtn, marginTop: 18, background: cont.b.ink, color: cont.b.hue, fontSize: 20, padding: "20px 18px" }}>{started ? "Продолжить ▶" : "Начать ▶"}</button>
             </div>
           </div>
@@ -1032,11 +1082,11 @@ export default function App() {
           style={{ textAlign: "left", position: "relative", border: b.kind === "fic" ? "1.5px dashed " + th.border.strong : "1px solid " + th.border.default, background: th.bg.subtle, color: th.text.primary, borderRadius: 16, padding: "14px 12px 12px", minHeight: 138, display: "flex", flexDirection: "column", justifyContent: "space-between", overflow: "hidden", outline: wanted ? "2.5px solid #E8A100" : peek === b.id ? "2px solid " + th.border.focus : "none" }}>
           <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 6, background: b.hue, opacity: 0.8 }} />
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
-            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: th.text.secondary }}>{wanted ? "" : b.kind === "fic" ? "Художка" : "Скоро"}{wanted ? <span style={{ background: "#FFD166", color: "#2A2118", borderRadius: 99, padding: "3px 8px", letterSpacing: 0, textTransform: "none", fontSize: 12 }}>★ Хочу следующей</span> : null}</span>
+            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: th.text.secondary }}>{wanted ? "" : (b.emoji ? b.emoji + " " : "") + (b.tag ? TAG_NAME[b.tag] : b.kind === "fic" ? "Художка" : "Скоро")}{wanted ? <span style={{ background: "#FFD166", color: "#2A2118", borderRadius: 99, padding: "3px 8px", letterSpacing: 0, textTransform: "none", fontSize: 12 }}>★ Хочу следующей</span> : null}</span>
             <span style={{ display: "flex", gap: 4, alignItems: "center" }}>{wanted ? <Star on size={16} color="#E8A100" /> : null}<Lock size={16} color={th.text.tertiary} /></span>
           </div>
           <div>
-            <div style={{ fontSize: 16, lineHeight: "20px", fontWeight: 700 }}>{b.title}</div>
+            <div style={{ fontSize: b.title.length > 28 ? 15 : 16, lineHeight: "20px", fontWeight: 700 }}>{b.title}</div>
             <div style={{ fontSize: 13, color: th.text.secondary, marginTop: 3 }}>{b.author}</div>
           </div>
         </button>
@@ -1059,7 +1109,7 @@ export default function App() {
                 <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 10, background: "rgba(0,0,0,0.18)" }} />
                 <div style={{ position: "absolute", right: -40, top: -40, width: 130, height: 130, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
                 <div style={{ flex: 1, minWidth: 0, position: "relative" }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.8 }}>{b.kind === "fic" ? "Художка · тизер без спойлеров" : "Нон-фикшн · " + st.eps + " " + plural(st.eps, ["эпизод", "эпизода", "эпизодов"])}</div>
+                  <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.8 }}>{pilotKicker(b, st.eps)}</div>
                   <div style={{ fontSize: 24, lineHeight: "27px", fontWeight: 800, marginTop: 6 }}>{b.title}</div>
                   <div style={{ fontSize: 14, opacity: 0.88, marginTop: 4 }}>{b.author}</div>
                 </div>
@@ -1070,7 +1120,7 @@ export default function App() {
         </div>
 
         <div style={{ fontSize: 20, fontWeight: 800, marginTop: 28 }}>Скоро · нон-фикшн</div>
-        <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 2 }}>Тапни книгу и отметь, какую собрать следующей</div>
+        <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 2 }}>Тапни книгу: формат уже помечен, отметь, какую собрать следующей</div>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 }}>{nf.map(soonTile)}</div>
 
         <div style={{ fontSize: 20, fontWeight: 800, marginTop: 28 }}>Скоро · художка</div>
@@ -1215,8 +1265,8 @@ export default function App() {
                   <div key={id} style={{ display: "flex", alignItems: "center", gap: 10, background: "#FFD166", color: "#2A2118", borderRadius: 16, padding: "12px 14px" }}>
                     <Star on size={20} color="#2A2118" />
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 16, fontWeight: 800 }}>{wb.title}</div>
-                      <div style={{ fontSize: 13, opacity: 0.75 }}>{wb.author}</div>
+                      <div style={{ fontSize: 16, fontWeight: 800 }}>{(wb.emoji ? wb.emoji + " " : "") + wb.title}</div>
+                      <div style={{ fontSize: 13, opacity: 0.75 }}>{wb.author + (wb.tag ? " · " + TAG_NAME[wb.tag] : "")}</div>
                     </div>
                     <button className="kl-btn" aria-label="Убрать" onClick={() => toggleWant(id)} style={{ border: "none", background: "transparent", color: "#2A2118", fontSize: 18, padding: 6, opacity: 0.7 }}>✕</button>
                   </div>
@@ -1274,6 +1324,8 @@ export default function App() {
         </div>
         <div style={{ fontSize: 13, color: th.text.secondary, marginTop: 10, lineHeight: "19px" }}>{b.full}</div>
         {b.kind === "fic" ? <div style={{ marginTop: 8, display: "inline-block", fontSize: 12, fontWeight: 700, letterSpacing: ".04em", background: th.fill.accentSubtle, color: th.text.primary, borderRadius: 99, padding: "4px 10px" }}>Тизер без спойлеров: дальше — читай книгу целиком</div> : null}
+        {b.tag === "сложная" ? <div style={{ marginTop: 8, display: "inline-block", fontSize: 12, fontWeight: 700, letterSpacing: ".04em", background: "#1E1538", color: "#F3E6C8", borderRadius: 99, padding: "4px 10px" }}>Сложная · карточки плотнее, XP выше</div> : null}
+        {b.tag && b.tag !== "сложная" && b.kind !== "fic" ? <div style={{ marginTop: 8, display: "inline-block", fontSize: 12, fontWeight: 700, letterSpacing: ".04em", background: th.fill.accentSubtle, color: th.text.primary, borderRadius: 99, padding: "4px 10px" }}>{TAG_NAME[b.tag]}</div> : null}
           <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 6 }}>{st.seen + " из " + st.total + " карточек · " + st.doneEps + " из " + st.eps + " эпизодов"}</div>
         {b.id === "n6" ? (
           <button type="button" className="kl-btn" onClick={() => setView({ n: "quest", fromBook: true })} style={{ width: "100%", textAlign: "left", marginTop: 14, border: "none", borderRadius: 18, background: b.hue, color: b.ink, padding: "16px 16px" }}>
@@ -1295,7 +1347,7 @@ export default function App() {
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 17, fontWeight: 700, lineHeight: "22px" }}>{ep.title}</div>
                   <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 2, lineHeight: "19px" }}>{ep.tease}</div>
-                  <div style={{ fontSize: 12, color: th.text.tertiary, marginTop: 6 }}>{ep.cards.length + " " + plural(ep.cards.length, ["карточка", "карточки", "карточек"]) + " · " + mins(ep.cards.length) + (seenN > 0 && !isDone ? " · просмотрено " + seenN : "")}</div>
+                  <div style={{ fontSize: 12, color: th.text.tertiary, marginTop: 6 }}>{ep.cards.length + " " + plural(ep.cards.length, ["карточка", "карточки", "карточек"]) + " · " + mins(ep.cards.length, isBoss(b)) + (seenN > 0 && !isDone ? " · просмотрено " + seenN : "")}</div>
                 </div>
                 <div style={{ fontSize: 20, color: th.text.tertiary }}>›</div>
               </button>
@@ -1308,33 +1360,39 @@ export default function App() {
   }
 
   // ============ КОЛОДА ============
-  function optionList(options: string[], correct: number, k: string, ty: TStyle) {
-    const ans = S.quiz[k];
+  function optionList(options: string[], correct: number, picked: number | undefined, ty: TStyle, onPick: (i: number) => void) {
+    const locked = picked !== undefined;
     return (
       <div style={{ display: "grid", gap: 10, marginTop: 16 }}>
         {options.map((o, oi) => {
-          const picked = !!ans && ans.a === oi;
+          const isPicked = locked && picked === oi;
           const isRight = correct === oi;
           let bg = "rgba(255,255,255,0.75)", col = ty.ink;
-          if (ans) {
+          if (locked) {
             if (isRight) { bg = "#2E9E5B"; col = "#fff"; }
-            else if (picked) { bg = "#D95C5C"; col = "#fff"; }
+            else if (isPicked) { bg = "#D95C5C"; col = "#fff"; }
             else { bg = "rgba(255,255,255,0.4)"; col = ty.ink; }
           }
-          const anim = ans && isRight ? "kl-pop .4s ease both" : ans && picked ? "kl-shake .4s ease both" : "none";
+          const anim = locked && isRight ? "kl-pop .4s ease both" : locked && isPicked ? "kl-shake .4s ease both" : "none";
           return (
-            <button key={oi} className="kl-btn kl-a" disabled={!!ans} onClick={() => answer(k, oi, isRight)} style={{ textAlign: "left", border: "2px solid transparent", borderRadius: 16, padding: "14px 16px", background: bg, color: col, opacity: ans && !isRight && !picked ? 0.6 : 1, fontSize: 17, lineHeight: "22px", fontWeight: 600, animation: anim }}>
-              {(ans && isRight ? "✓ " : ans && picked ? "✕ " : "") + o}
+            <button key={oi} className="kl-btn kl-a" disabled={locked} onClick={() => onPick(oi)} style={{ textAlign: "left", border: "2px solid transparent", borderRadius: 16, padding: "14px 16px", background: bg, color: col, opacity: locked && !isRight && !isPicked ? 0.6 : 1, fontSize: 17, lineHeight: "22px", fontWeight: 600, animation: anim }}>
+              {(locked && isRight ? "✓ " : locked && isPicked ? "✕ " : "") + o}
             </button>
           );
         })}
       </div>
     );
   }
+  function xpOf(k: string, ok: boolean): number {
+    const rec = S.quiz[k];
+    if (rec && typeof rec.xp === "number") return rec.xp;
+    return gainQuiz(bookOfKey(k), ok);
+  }
   function verdict(k: string) {
     const ans = S.quiz[k];
     if (!ans) return null;
-    return <div className="kl-a" style={{ marginTop: 14, fontSize: 16, fontWeight: 800, animation: "kl-reveal .3s ease both" }}>{ans.ok ? "Верно! +10 XP" : "Почти. +2 XP за попытку"}</div>;
+    const xp = xpOf(k, ans.ok);
+    return <div className="kl-a" style={{ marginTop: 14, fontSize: 16, fontWeight: 800, animation: "kl-reveal .3s ease both" }}>{ans.ok ? "Верно! +" + xp + " XP" : "Почти. +" + xp + " XP за попытку"}</div>;
   }
   function autoGrow(el: HTMLTextAreaElement) {
     el.style.height = "auto";
@@ -1385,7 +1443,7 @@ export default function App() {
 
     // что ждёт действия
     let pending = false;
-    if (card.t === "quiz") pending = !ans;
+    if (card.t === "quiz" || card.t === "myth" || card.t === "duel" || card.t === "steps") pending = !ans;
     else if (card.t === "idea") pending = card.end ? !ans : !opened;
     else if (card.t === "example") pending = card.ask ? !ans : card.flip ? !opened : false;
 
@@ -1419,7 +1477,7 @@ export default function App() {
         <div>
           {card.head ? <div style={{ fontSize: 14, fontWeight: 800, color: ty.accent, marginBottom: 10 }}>{card.head}</div> : null}
           <div style={{ fontSize: fontFor(q.length) + 2, lineHeight: (fontFor(q.length) + 10) + "px", fontWeight: 800 }}>{q}</div>
-          <button className="kl-btn" onClick={() => openCard(k)} style={{ marginTop: 22, width: "100%", border: "none", borderRadius: 18, padding: "18px", fontSize: 19, fontWeight: 800, background: ty.ink, color: ty.bg }}>Открыть мысль · +3 XP</button>
+          <button className="kl-btn" onClick={() => openCard(k)} style={{ marginTop: 22, width: "100%", border: "none", borderRadius: 18, padding: "18px", fontSize: 19, fontWeight: 800, background: ty.ink, color: ty.bg }}>{"Открыть мысль · +" + gainOpen(b) + " XP"}</button>
         </div>
       );
     } else if (card.t === "idea" && card.end) {
@@ -1428,7 +1486,7 @@ export default function App() {
         <div>
           {card.head ? <div style={{ fontSize: 14, fontWeight: 800, color: ty.accent, marginBottom: 10 }}>{card.head}</div> : null}
           <div style={{ fontSize: fontFor(en.stem.length), lineHeight: (fontFor(en.stem.length) + 8) + "px", fontWeight: 700 }}>{en.stem}</div>
-          {optionList(en.options, en.correct, k, ty)}
+          {optionList(en.options, en.correct, ans?.a, ty, (oi) => answer(k, oi, oi === en.correct))}
           {ans ? (
             <div className="kl-a" style={{ animation: "kl-reveal .4s ease both" }}>
               {verdict(k)}
@@ -1445,7 +1503,7 @@ export default function App() {
           {card.head ? <div style={{ fontSize: 14, fontWeight: 800, color: ty.accent, marginBottom: 10 }}>{card.head}</div> : null}
           {!ans ? <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: ty.accent, marginBottom: 8 }}>Угадай, что было дальше</div> : null}
           <div style={{ fontSize: ans ? 19 : fontFor(a.q.length), lineHeight: ((ans ? 19 : fontFor(a.q.length)) + 8) + "px", fontWeight: ans ? 600 : 700, opacity: ans ? 0.75 : 1 }}>{a.q}</div>
-          {optionList(a.options, a.correct, k, ty)}
+          {optionList(a.options, a.correct, ans?.a, ty, (oi) => answer(k, oi, oi === a.correct))}
           {ans ? (
             <div className="kl-a" style={{ animation: "kl-reveal .4s ease both" }}>
               {verdict(k)}
@@ -1464,7 +1522,7 @@ export default function App() {
           {opened ? (
             <div key="back" className="kl-a" style={{ marginTop: 16, padding: "14px 16px", borderRadius: 16, background: "rgba(31,111,74,0.16)", fontSize: 20, lineHeight: "28px", fontWeight: 700, animation: "kl-flip .45s ease both" }}>{f.b}</div>
           ) : (
-            <button className="kl-btn" onClick={() => openCard(k)} style={{ marginTop: 18, width: "100%", border: "none", borderRadius: 18, padding: "17px", fontSize: 18, fontWeight: 800, background: ty.ink, color: ty.bg }}>Что на обороте? · +3 XP</button>
+            <button className="kl-btn" onClick={() => openCard(k)} style={{ marginTop: 18, width: "100%", border: "none", borderRadius: 18, padding: "17px", fontSize: 18, fontWeight: 800, background: ty.ink, color: ty.bg }}>{"Что на обороте? · +" + gainOpen(b) + " XP"}</button>
           )}
         </div>
       );
@@ -1474,12 +1532,12 @@ export default function App() {
           {card.head ? <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10 }}>{card.head}</div> : null}
           <div style={{ fontSize: fs, lineHeight: (fs + 8) + "px", fontWeight: 600 }}>{card.text}</div>
           {tried ? (
-            <div className="kl-a" style={{ marginTop: 18, fontSize: 18, fontWeight: 800, animation: "kl-pop .4s ease both" }}>Принято! +5 XP. Вечером вспомни — получилось?</div>
+            <div className="kl-a" style={{ marginTop: 18, fontSize: 18, fontWeight: 800, animation: "kl-pop .4s ease both" }}>{"Принято! +" + gainTry(b) + " XP. Вечером вспомни — получилось?"}</div>
           ) : skipped ? (
             <div className="kl-a" style={{ marginTop: 18, fontSize: 16, fontWeight: 700, animation: "kl-reveal .3s ease both" }}>Ок, без давления. Вернёшься, когда будет настроение.</div>
           ) : (
             <div style={{ display: "flex", gap: 10, marginTop: 20 }}>
-              <button className="kl-btn" onClick={() => takeIt(k)} style={{ flex: 2, border: "none", borderRadius: 16, padding: "16px 10px", fontSize: 18, fontWeight: 800, background: "#2B1206", color: "#FFE9DA" }}>{(card.cta || "Беру") + " +5"}</button>
+              <button className="kl-btn" onClick={() => takeIt(k)} style={{ flex: 2, border: "none", borderRadius: 16, padding: "16px 10px", fontSize: 18, fontWeight: 800, background: "#2B1206", color: "#FFE9DA" }}>{(card.cta || "Беру") + " +" + gainTry(b)}</button>
               <button className="kl-btn" onClick={() => skipIt(k)} style={{ flex: 1, border: "2px solid rgba(43,18,6,0.35)", borderRadius: 16, padding: "14px 6px", fontSize: 16, fontWeight: 700, background: "transparent", color: "#2B1206" }}>Пропустить</button>
             </div>
           )}
@@ -1489,10 +1547,10 @@ export default function App() {
       content = (
         <div>
           <div style={{ fontSize: fs, lineHeight: (fs + 8) + "px", fontWeight: 700 }}>{card.text}</div>
-          {optionList(card.options, card.correct as number, k, ty)}
+          {optionList(card.options, card.correct as number, ans?.a, ty, (oi) => answer(k, oi, oi === card.correct))}
           {ans ? (
             <div className="kl-a" style={{ marginTop: 14, fontSize: 16, lineHeight: "23px", animation: "kl-reveal .3s ease both" }}>
-              <b>{ans.ok ? "Верно! +10 XP. " : "Почти. +2 XP за попытку. "}</b>{card.why}
+              <b>{(ans.ok ? "Верно! +" : "Почти. +") + xpOf(k, ans.ok) + (ans.ok ? " XP. " : " XP за попытку. ")}</b>{card.why}
             </div>
           ) : null}
         </div>
@@ -1513,6 +1571,100 @@ export default function App() {
           {ownField(k, ty, card.ownPrompt || "Одной строкой: что заберёшь себе?")}
         </div>
       );
+    } else if (card.t === "gloss") {
+      content = (
+        <div>
+          {card.head ? <div style={{ fontSize: 14, fontWeight: 800, color: ty.accent, marginBottom: 8 }}>{card.head}</div> : null}
+          <div style={{ fontSize: 18, lineHeight: "26px", fontWeight: 650 }}>{card.text}</div>
+          <div style={{ display: "grid", gap: 10, marginTop: 14 }}>
+            {(card.terms || []).map((term) => (
+              <div key={term.term} style={{ background: "rgba(255,255,255,0.72)", borderRadius: 16, padding: "12px 14px" }}>
+                <div style={{ fontSize: 16, fontWeight: 800 }}>{term.term}</div>
+                <div style={{ fontSize: 16, lineHeight: "23px", marginTop: 4 }}>{term.plain}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    } else if (card.t === "myth" && card.options) {
+      content = (
+        <div>
+          <div style={{ fontSize: 16, lineHeight: "23px", fontWeight: 650 }}>{card.text}</div>
+          {card.claim ? <div style={{ marginTop: 12, padding: "12px 14px", borderRadius: 16, background: "rgba(255,255,255,0.72)", fontSize: 17, lineHeight: "24px", fontWeight: 750 }}>{card.claim}</div> : null}
+          {optionList(card.options, card.correct as number, ans?.a, ty, (oi) => answer(k, oi, oi === card.correct))}
+          {ans ? (
+            <div className="kl-a" style={{ marginTop: 14, fontSize: 16, lineHeight: "23px", animation: "kl-reveal .3s ease both" }}>
+              <b>{(ans.ok ? "Точно. +" : "Не совсем. +") + xpOf(k, ans.ok) + " XP. "}</b>{card.why}
+            </div>
+          ) : null}
+        </div>
+      );
+    } else if (card.t === "now") {
+      content = (
+        <div>
+          {card.head ? <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10 }}>{card.head}</div> : null}
+          <div style={{ fontSize: fs, lineHeight: (fs + 8) + "px", fontWeight: 600 }}>{card.text}</div>
+          {tried ? (
+            <div className="kl-a" style={{ marginTop: 18, fontSize: 18, fontWeight: 800, animation: "kl-pop .4s ease both" }}>{"Сделано! +" + gainTry(b) + " XP."}</div>
+          ) : skipped ? (
+            <div className="kl-a" style={{ marginTop: 18, fontSize: 16, fontWeight: 700, animation: "kl-reveal .3s ease both" }}>Ок, без давления. Вернёшься, когда будет настроение.</div>
+          ) : (
+            <div>
+              <NowTimer key={k} seconds={card.seconds || 30} ink="#2B1206" />
+              <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+                <button className="kl-btn" onClick={() => takeIt(k)} style={{ flex: 2, border: "none", borderRadius: 16, padding: "16px 10px", fontSize: 18, fontWeight: 800, background: "#2B1206", color: "#FFF6E4" }}>{(card.cta || "Сделал") + " +" + gainTry(b)}</button>
+                <button className="kl-btn" onClick={() => skipIt(k)} style={{ flex: 1, border: "2px solid rgba(43,18,6,0.35)", borderRadius: 16, padding: "14px 6px", fontSize: 16, fontWeight: 700, background: "transparent", color: "#2B1206" }}>Не сейчас</button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    } else if ((card.t === "duel" || card.t === "steps") && ((card.t === "duel" && card.trick && card.counter) || (card.t === "steps" && card.steps && card.steps.length))) {
+      const pack: StepQ[] = card.t === "duel"
+        ? [{ q: card.trick!.q, options: card.trick!.options, correct: card.trick!.correct, why: "" }, { q: card.counter!.q, options: card.counter!.options, correct: card.counter!.correct, why: card.why || "" }]
+        : (card.steps as StepQ[]);
+      const saved = ans?.picks;
+      const picks = saved || multi[k] || [];
+      const onPick = (oi: number) => {
+        if (saved) return;
+        const next = picks.concat(oi);
+        if (next.length >= pack.length) {
+          const rights = next.filter((p, i) => p === pack[i].correct).length;
+          const sc = scoreMulti(b, rights, pack.length);
+          commitScore(k, rights, sc.ok, sc.xp, next);
+        } else setMulti({ ...multi, [k]: next });
+      };
+      const showUntil = saved ? pack.length : picks.length;
+      content = (
+        <div>
+          {card.t === "duel" ? <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: ".06em", textTransform: "uppercase", color: ty.accent, marginBottom: 8 }}>Короткий диалог</div> : null}
+          <div style={{ fontSize: 17, lineHeight: "24px", fontWeight: 650 }}>{card.text}</div>
+          {card.t === "duel" ? (
+            <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+              {(card.dialogue || []).map((line, li) => (
+                <div key={li} style={{ justifySelf: li % 2 ? "end" : "start", maxWidth: "92%", background: li % 2 ? "rgba(255,255,255,0.88)" : "rgba(255,255,255,0.55)", borderRadius: 16, padding: "10px 12px" }}>
+                  <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", opacity: 0.7 }}>{line.who}</div>
+                  <div style={{ fontSize: 16, lineHeight: "22px", marginTop: 2 }}>{line.text}</div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          {pack.map((step, si) => {
+            if (si > showUntil) return null;
+            const picked = si < picks.length ? picks[si] : undefined;
+            const why = card.t === "duel" ? (si === pack.length - 1 && picks.length >= pack.length ? card.why : "") : (picked !== undefined ? step.why : "");
+            return (
+              <div key={si} style={{ marginTop: 16 }}>
+                <div style={{ fontSize: 13, fontWeight: 800, color: ty.accent }}>{card.t === "duel" ? (si === 0 ? "1 · Где уловка" : "2 · Чем ответить") : "Шаг " + (si + 1) + " из " + pack.length}</div>
+                <div style={{ fontSize: 18, lineHeight: "25px", fontWeight: 750, marginTop: 4 }}>{step.q}</div>
+                {optionList(step.options, step.correct, picked, ty, onPick)}
+                {why ? <div className="kl-a" style={{ marginTop: 10, fontSize: 16, lineHeight: "23px", animation: "kl-reveal .3s ease both" }}>{why}</div> : null}
+              </div>
+            );
+          })}
+          {ans ? <div className="kl-a" style={{ marginTop: 14, fontSize: 16, fontWeight: 800, animation: "kl-reveal .3s ease both" }}>{(ans.ok ? "Оба хода точные. +" : "Разбор засчитан. +") + xpOf(k, ans.ok) + " XP"}</div> : null}
+        </div>
+      );
     } else {
       content = (
         <div>
@@ -1530,7 +1682,7 @@ export default function App() {
         {focus ? (
           <div>
             <div>
-              <FocusTimer key={k} color={b.hue} />
+              <FocusTimer key={k} color={b.hue} seconds={focusSeconds(b)} />
             </div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 8, gap: 8 }}>
               <button className="kl-btn" aria-label="Выйти из эпизода" onClick={() => setView({ n: "main" })} style={{ border: "none", background: "transparent", color: th.text.tertiary, fontSize: 18, padding: "4px 8px" }}>✕</button>
@@ -1562,7 +1714,7 @@ export default function App() {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".09em", textTransform: "uppercase", background: ty.ink, color: ty.bg, borderRadius: 99, padding: "6px 12px" }}>{ty.name}</span>
               <button className="kl-btn" aria-label={saved ? "Убрать из «Моих мыслей»" : "Сохранить"} onClick={() => { buzz(); toggleSave(k); }} style={{ border: "none", background: "transparent", padding: 6, display: "flex", alignItems: "center", gap: 6, color: ty.ink, fontSize: 13, fontWeight: 700 }}>
-                {saved ? "Сохранено" : "Сохранить"}<Star on={saved} size={28} color={card.t === "try" || card.t === "recap" ? ty.ink : "#E8A100"} />
+                {saved ? "Сохранено" : "Сохранить"}<Star on={saved} size={28} color={card.t === "try" || card.t === "now" || card.t === "recap" ? ty.ink : "#E8A100"} />
               </button>
             </div>
             <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
@@ -1608,7 +1760,7 @@ export default function App() {
           <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: ".1em", textTransform: "uppercase", marginTop: 16, opacity: 0.85 }}>{bookDone ? "Книга пройдена" : "Эпизод пройден"}</div>
           <div style={{ fontSize: 28, lineHeight: "32px", fontWeight: 800, marginTop: 8 }}>{bookDone ? b.title : ep.title}</div>
           <div style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 18, flexWrap: "wrap" }}>
-            <span style={{ background: "rgba(255,255,255,0.2)", borderRadius: 99, padding: "8px 14px", fontWeight: 800 }}>{"+25 XP"}</span>
+            <span style={{ background: "rgba(255,255,255,0.2)", borderRadius: 99, padding: "8px 14px", fontWeight: 800 }}>{"+" + gainEp(b) + " XP"}</span>
             <span style={{ background: "rgba(255,255,255,0.2)", borderRadius: 99, padding: "8px 14px", fontWeight: 800 }}>{"Серия: " + streak + " " + plural(streak, ["день", "дня", "дней"])}</span>
             <span style={{ background: "rgba(255,255,255,0.2)", borderRadius: 99, padding: "8px 14px", fontWeight: 800 }}>{S.xp + " XP"}</span>
           </div>
@@ -1621,7 +1773,7 @@ export default function App() {
           <div style={{ marginTop: 14, border: "1px solid " + th.border.default, background: th.bg.subtle, borderRadius: 22, padding: 18 }}>
             <div style={{ fontSize: 22, fontWeight: 800 }}>Ещё одну?</div>
             <div style={{ fontSize: 15, color: th.text.secondary, marginTop: 6, lineHeight: "21px" }}>{(nxt.b.id === bid ? "" : nxt.b.title + " · ") + nxtEp.title + " — " + nxtEp.tease}</div>
-            <button className="kl-btn" onClick={() => openDeck(nxt.b.id, nxt.e)} style={{ ...bigBtn, marginTop: 14, background: th.fill.primary, color: th.text.onPrimary }}>{"Давай · " + mins(nxtEp.cards.length)}</button>
+            <button className="kl-btn" onClick={() => openDeck(nxt.b.id, nxt.e)} style={{ ...bigBtn, marginTop: 14, background: th.fill.primary, color: th.text.onPrimary }}>{"Давай · " + mins(nxtEp.cards.length, isBoss(nxt.b))}</button>
             <button className="kl-btn" onClick={() => { setTab("today"); setView({ n: "main" }); }} style={{ ...bigBtn, marginTop: 8, background: "transparent", color: th.text.secondary, fontSize: 16, fontWeight: 600 }}>Хватит на сегодня</button>
           </div>
         ) : (
@@ -1643,14 +1795,15 @@ export default function App() {
       <div style={{ padding: "14px 18px 0" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
           <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", color: th.text.secondary }}>{sheetBook.kind === "fic" ? "Художка · скоро" : "Нон-фикшн · скоро"}</div>
-            <div style={{ fontSize: 22, lineHeight: "26px", fontWeight: 800, marginTop: 4 }}>{sheetBook.title}</div>
+            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", color: th.text.secondary }}>{(sheetBook.kind === "fic" ? "Художка" : "Нон-фикшн") + " · скоро" + (sheetBook.tag ? " · " + TAG_NAME[sheetBook.tag] : "")}</div>
+            <div style={{ fontSize: 22, lineHeight: "26px", fontWeight: 800, marginTop: 4 }}>{(sheetBook.emoji ? sheetBook.emoji + " " : "") + sheetBook.title}</div>
             <div style={{ fontSize: 15, color: th.text.secondary, marginTop: 2 }}>{sheetBook.author}</div>
+            {sheetBook.full && sheetBook.full !== sheetBook.title ? <div style={{ fontSize: 13, color: th.text.secondary, marginTop: 4, lineHeight: "18px" }}>{sheetBook.full}</div> : null}
           </div>
           <button className="kl-btn" aria-label="Закрыть" onClick={() => setPeek(null)} style={{ border: "none", background: th.fill.secondary, color: th.text.primary, width: 36, height: 36, borderRadius: 99, fontSize: 16, flex: "none" }}>✕</button>
         </div>
         <div style={{ fontSize: 15, lineHeight: "22px", marginTop: 10, color: th.text.primary }}>
-          {sheetBook.kind === "fic" ? "Художественная книга: когда дойдём до неё, будет короткий набор тизер-карточек — атмосфера, герои, чем зацепит. Без пересказа сюжета и без спойлеров." : "Здесь появится колода: 3–4 эпизода по ≈ 2 минуты с крючками, мыслями, примерами, заданиями и проверками."}
+          {sheetBook.blurb ? sheetBook.blurb + " " : ""}{soonPitch(sheetBook)}
         </div>
         <button className="kl-btn" onClick={() => toggleWant(sheetBook.id)} style={{ ...bigBtn, marginTop: 14, background: sheetWanted ? "transparent" : "#FFD166", color: sheetWanted ? th.text.primary : "#2A2118", border: sheetWanted ? "2px solid " + th.border.strong : "none" }}>{sheetWanted ? "✓ Отмечена · убрать" : "Хочу следующей ★"}</button>
       </div>
