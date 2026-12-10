@@ -8,11 +8,11 @@ import {
   themeById, withDaily,
 } from "./sidequest";
 import type { SideQuestState } from "./sidequest";
-import { DECKS_12, SOON_12 } from "./decks12";
+import { DECKS_12, SOON_12, SOON_121 } from "./decks12";
 import {
   TAG_NAME, focusSeconds, gainEp, gainOpen, gainOwn, gainQuiz, gainSeen, gainTry, isBoss, scoreMulti, soonPitch,
 } from "./model";
-import type { Book, Card, CardType, Episode, StepQ } from "./model";
+import type { Book, Card, CardType, DeckTag, Episode, StepQ } from "./model";
 
 // ============ ДАННЫЕ: чтобы добавить книгу, допиши объект в конец BOOKS ============
 // Важно для сохранённого прогресса: не меняй порядок книг, эпизодов и карточек внутри готовых колод — ключи прогресса строятся по их номерам.
@@ -235,7 +235,7 @@ const BOOK_SEED: Book[] = [
   { id: "f5", title: "Короткие интервью с подонками", author: "Дэвид Фостер Уоллес", kind: "fic", hue: "#B8893A", ink: "", track: "", blurb: "" },
   { id: "f6", title: "Почти 100 привидений", author: "Павел Пако", kind: "fic", hue: "#6E7D4F", ink: "", track: "", blurb: "" },
 ];
-export const BOOKS: Book[] = BOOK_SEED.map((b) => DECKS_12[b.id] ?? b).concat(SOON_12);
+export const BOOKS: Book[] = BOOK_SEED.map((b) => DECKS_12[b.id] ?? b).concat(SOON_12, SOON_121);
 function bookOfKey(k: string): Book | undefined {
   return BOOKS.find((b) => b.id === k.split(":")[0]);
 }
@@ -277,8 +277,8 @@ interface Store {
 const STORE_KEY = "kniga-lenta-v1";
 const EMPTY: Store = { xp: 0, streak: 0, last: "", days: [], seen: {}, done: {}, quiz: {}, tried: {}, saved: [], want: [], pos: null, skip: {}, opened: {}, own: {}, focus: true, seedV: 0, revs: [], sq: emptySq() };
 
-const APP_VERSION = "1.2.0";
-const REV = "v7";
+const APP_VERSION = "1.2.1";
+const REV = "v8";
 function normStore(o: unknown): Store | null {
   if (!o || typeof o !== "object") return null;
   const s: Store = { ...EMPTY, ...(o as Partial<Store>) };
@@ -440,6 +440,30 @@ function buzz() { try { const n = navigator as unknown as { vibrate?: (p: number
 
 const PILOTS = BOOKS.filter((b) => b.episodes);
 const SOON = BOOKS.filter((b) => !b.episodes);
+type SoonFilter = "все" | DeckTag | "обычная";
+const SOON_FILTERS: { id: SoonFilter; label: string }[] = [
+  { id: "все", label: "Все" },
+  { id: "тизер", label: "Тизер" },
+  { id: "сложная", label: "Сложная" },
+  { id: "практика", label: "Практика" },
+  { id: "дуэль", label: "Дуэль" },
+  { id: "миф", label: "Миф или наука" },
+  { id: "обычная", label: "Обычная" },
+];
+const SOON_GROUPS: { id: Exclude<SoonFilter, "все">; title: string }[] = [
+  { id: "тизер", title: "Тизер" },
+  { id: "сложная", title: "Сложная" },
+  { id: "практика", title: "Практика" },
+  { id: "дуэль", title: "Дуэль" },
+  { id: "миф", title: "Миф или наука" },
+  { id: "обычная", title: "Обычная" },
+];
+function foldSoon(s: string): string {
+  return s.toLowerCase().replace(/ё/g, "е");
+}
+function soonGroup(b: Book): Exclude<SoonFilter, "все"> {
+  return b.tag ?? "обычная";
+}
 const CARDS: Record<string, { card: Card; book: Book; ep: number }> = {};
 PILOTS.forEach((b) => (b.episodes as Episode[]).forEach((e, ei) => e.cards.forEach((c, ci) => { CARDS[b.id + ":" + ei + ":" + ci] = { card: c, book: b, ep: ei }; })));
 const IDEA_KEYS = Object.keys(CARDS).filter((k) => CARDS[k].card.t === "idea");
@@ -649,6 +673,8 @@ export default function App() {
     setTimeout(() => setPop((p) => (p && p.id === id ? null : p)), 1200);
   }
   const [peek, setPeek] = useState<string | null>(null);
+  const [soonQ, setSoonQ] = useState("");
+  const [soonFilter, setSoonFilter] = useState<SoonFilter>("все");
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
   const [hookAns, setHookAns] = useState<Record<string, number>>({});
   const [multi, setMulti] = useState<Record<string, number[]>>({});
@@ -1043,8 +1069,8 @@ export default function App() {
         {!cont ? <div style={{ marginTop: 16 }}>{questCard()}</div> : null}
 
         {cont && contEp ? (
-          <div style={{ marginTop: 16, borderRadius: 26, background: cont.b.hue, color: cont.b.ink, padding: "22px 20px 20px", position: "relative", overflow: "hidden" }}>
-            <div style={{ position: "absolute", right: -50, top: -50, width: 170, height: 170, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
+          <div style={{ marginTop: 16, borderRadius: 26, background: cont.b.hue, color: cont.b.ink, padding: "22px 20px 20px", position: "relative", overflow: "hidden", contain: "paint" }}>
+            <div style={{ position: "absolute", right: 0, top: -50, width: 170, height: 170, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
             <div style={{ position: "relative" }}>
               <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.85 }}>{doneToday > 0 ? "Ещё одна порция" : started ? "Продолжаем" : "Порция на сегодня"}</div>
               <div style={{ fontSize: 28, lineHeight: "31px", fontWeight: 800, marginTop: 10 }}>{contEp.title}</div>
@@ -1074,30 +1100,36 @@ export default function App() {
 
   // ============ ПОЛКА ============
   function renderShelf() {
-    const nf = SOON.filter((b) => b.kind === "nf"), fic = SOON.filter((b) => b.kind === "fic");
-    function soonTile(b: Book) {
+    const q = foldSoon(soonQ.trim());
+    const shown = SOON.filter((b) => {
+      if (soonFilter !== "все" && soonGroup(b) !== soonFilter) return false;
+      if (!q) return true;
+      return foldSoon(b.title + " " + (b.full || "") + " " + b.author).indexOf(q) >= 0;
+    });
+    function soonRow(b: Book) {
       const wanted = S.want.includes(b.id);
+      const label = b.tag ? TAG_NAME[b.tag] : "обычная";
       return (
-        <button key={b.id} className="kl-btn" onClick={() => setPeek(b.id)} aria-label={b.title + ", скоро"}
-          style={{ textAlign: "left", position: "relative", border: b.kind === "fic" ? "1.5px dashed " + th.border.strong : "1px solid " + th.border.default, background: th.bg.subtle, color: th.text.primary, borderRadius: 16, padding: "14px 12px 12px", minHeight: 138, display: "flex", flexDirection: "column", justifyContent: "space-between", overflow: "hidden", outline: wanted ? "2.5px solid #E8A100" : peek === b.id ? "2px solid " + th.border.focus : "none" }}>
-          <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 6, background: b.hue, opacity: 0.8 }} />
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
-            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".06em", textTransform: "uppercase", color: th.text.secondary }}>{wanted ? "" : (b.emoji ? b.emoji + " " : "") + (b.tag ? TAG_NAME[b.tag] : b.kind === "fic" ? "Художка" : "Скоро")}{wanted ? <span style={{ background: "#FFD166", color: "#2A2118", borderRadius: 99, padding: "3px 8px", letterSpacing: 0, textTransform: "none", fontSize: 12 }}>★ Хочу следующей</span> : null}</span>
-            <span style={{ display: "flex", gap: 4, alignItems: "center" }}>{wanted ? <Star on size={16} color="#E8A100" /> : null}<Lock size={16} color={th.text.tertiary} /></span>
-          </div>
-          <div>
-            <div style={{ fontSize: b.title.length > 28 ? 15 : 16, lineHeight: "20px", fontWeight: 700 }}>{b.title}</div>
-            <div style={{ fontSize: 13, color: th.text.secondary, marginTop: 3 }}>{b.author}</div>
-          </div>
+        <button key={b.id} type="button" className="kl-btn" onClick={() => setPeek(b.id)} aria-label={b.title + ", " + b.author + ", скоро, " + label}
+          style={{ textAlign: "left", display: "flex", alignItems: "center", gap: 10, width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box", minHeight: 60, border: wanted ? "2.5px solid #E8A100" : "1px solid " + th.border.default, background: th.bg.subtle, color: th.text.primary, borderRadius: 14, padding: "8px 10px", outline: !wanted && peek === b.id ? "2px solid " + th.border.focus : "none" }}>
+          <span aria-hidden="true" style={{ width: 5, alignSelf: "stretch", borderRadius: 99, background: b.hue, flex: "none" }} />
+          <span aria-hidden="true" style={{ fontSize: 22, lineHeight: "26px", width: 28, textAlign: "center", flex: "none" }}>{b.emoji || "📘"}</span>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", fontSize: 15, lineHeight: "19px", fontWeight: 700 }}>{b.title}</span>
+            <span style={{ display: "block", marginTop: 2, fontSize: 12, lineHeight: "16px", color: th.text.secondary, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{b.author + " · " + label}</span>
+          </span>
+          {wanted ? <Star on size={18} color="#E8A100" /> : <Lock size={16} color={th.text.tertiary} />}
         </button>
       );
     }
     return (
       <div style={wrap}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-          <div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 30, lineHeight: "34px", fontWeight: 800, letterSpacing: "-0.02em" }}>Полка</div>
             <div style={{ fontSize: 15, color: th.text.secondary, marginTop: 4 }}>Книги с готовыми колодами</div>
+            <button type="button" className="kl-btn" onClick={() => { const el = document.getElementById("soon"); if (el) el.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" }); }}
+              style={{ marginTop: 10, border: "1px solid " + th.border.default, background: th.bg.subtle, color: th.text.primary, borderRadius: 999, padding: "8px 14px", minHeight: 36, fontSize: 14, fontWeight: 700 }}>{"К «скоро» · " + SOON.length}</button>
           </div>
           {topStats()}
         </div>
@@ -1105,9 +1137,9 @@ export default function App() {
           {PILOTS.map((b) => {
             const st = bookStats(b, S);
             return (
-              <button key={b.id} className="kl-btn" onClick={() => setView({ n: "book", b: b.id })} style={{ position: "relative", overflow: "hidden", textAlign: "left", border: "none", borderRadius: 20, background: b.hue, color: b.ink, padding: "18px 16px 18px 26px", display: "flex", alignItems: "center", gap: 14, minHeight: 124 }}>
+              <button key={b.id} className="kl-btn" onClick={() => setView({ n: "book", b: b.id })} style={{ position: "relative", overflow: "hidden", contain: "paint", textAlign: "left", border: "none", borderRadius: 20, background: b.hue, color: b.ink, padding: "18px 16px 18px 26px", display: "flex", alignItems: "center", gap: 14, minHeight: 124 }}>
                 <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 10, background: "rgba(0,0,0,0.18)" }} />
-                <div style={{ position: "absolute", right: -40, top: -40, width: 130, height: 130, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
+                <div style={{ position: "absolute", right: 0, top: -40, width: 130, height: 130, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
                 <div style={{ flex: 1, minWidth: 0, position: "relative" }}>
                   <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.8 }}>{pilotKicker(b, st.eps)}</div>
                   <div style={{ fontSize: 24, lineHeight: "27px", fontWeight: 800, marginTop: 6 }}>{b.title}</div>
@@ -1119,13 +1151,35 @@ export default function App() {
           })}
         </div>
 
-        <div style={{ fontSize: 20, fontWeight: 800, marginTop: 28 }}>Скоро · нон-фикшн</div>
-        <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 2 }}>Тапни книгу: формат уже помечен, отметь, какую собрать следующей</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 }}>{nf.map(soonTile)}</div>
-
-        <div style={{ fontSize: 20, fontWeight: 800, marginTop: 28 }}>Скоро · художка</div>
-        <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 2 }}>Для неё будут короткие тизеры без спойлеров</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 }}>{fic.map(soonTile)}</div>
+        <div id="soon" style={{ position: "sticky", top: "env(safe-area-inset-top, 0px)", zIndex: 5, background: th.bg.base, marginTop: 22, paddingTop: 8, paddingBottom: 10, borderBottom: "1px solid " + th.border.default, scrollMarginTop: "env(safe-area-inset-top, 0px)" }}>
+          <div style={{ fontSize: 20, fontWeight: 800 }}>{"Скоро · " + shown.length + (shown.length === SOON.length ? "" : " из " + SOON.length)}</div>
+          <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 2, lineHeight: "19px" }}>Формат уже помечен. Открой книгу и отметь, какую собрать следующей.</div>
+          <input className="kl-in" value={soonQ} onChange={(e: ChangeEvent<HTMLInputElement>) => setSoonQ(e.target.value)} placeholder="Название или автор" aria-label="Найти книгу в «скоро»" enterKeyHint="search" autoComplete="off" autoCorrect="off"
+            style={{ width: "100%", boxSizing: "border-box", marginTop: 10, border: "1.5px solid " + th.border.strong, borderRadius: 12, padding: "10px 12px", background: th.bg.subtle, color: th.text.primary, fontSize: 16 }} />
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+            {SOON_FILTERS.map((f) => {
+              const on = soonFilter === f.id;
+              return (
+                <button key={f.id} type="button" className="kl-btn" aria-pressed={on} onClick={() => setSoonFilter(f.id)}
+                  style={{ border: "1px solid " + (on ? "transparent" : th.border.default), borderRadius: 99, padding: "7px 10px", minHeight: 36, background: on ? th.fill.primary : th.bg.subtle, color: on ? th.text.onPrimary : th.text.primary, fontSize: 13, fontWeight: 700 }}>
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        {shown.length === 0 ? (
+          <div style={{ marginTop: 14, fontSize: 15, lineHeight: "21px", color: th.text.secondary }}>Ничего не нашлось. Попробуй другое слово или формат.</div>
+        ) : SOON_GROUPS.map((g) => {
+          const rows = shown.filter((b) => soonGroup(b) === g.id);
+          if (!rows.length) return null;
+          return (
+            <div key={g.id}>
+              <div style={{ fontSize: 15, fontWeight: 800, marginTop: 16, color: th.text.secondary }}>{g.title + " · " + rows.length}</div>
+              <div style={{ display: "grid", gap: 8, marginTop: 8, minWidth: 0 }}>{rows.map(soonRow)}</div>
+            </div>
+          );
+        })}
 
         <div style={{ marginTop: 28, fontSize: 13, lineHeight: "19px", color: th.text.tertiary, textAlign: "center" }}>Карточки — пересказ своими словами по описаниям и рецензиям, не цитаты из книг.</div>
       </div>
@@ -1310,9 +1364,9 @@ export default function App() {
           <button className="kl-btn" onClick={() => setView({ n: "main" })} style={quiet}>‹ Назад</button>
           {topStats()}
         </div>
-        <div style={{ position: "relative", overflow: "hidden", marginTop: 14, borderRadius: 22, background: b.hue, color: b.ink, padding: "22px 20px 22px 30px" }}>
+        <div style={{ position: "relative", overflow: "hidden", contain: "paint", marginTop: 14, borderRadius: 22, background: b.hue, color: b.ink, padding: "22px 20px 22px 30px" }}>
           <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, background: "rgba(0,0,0,0.18)" }} />
-          <div style={{ position: "absolute", right: -50, bottom: -50, width: 170, height: 170, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
+          <div style={{ position: "absolute", right: 0, bottom: -50, width: 170, height: 170, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
           <div style={{ display: "flex", gap: 14, alignItems: "center", position: "relative" }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 28, lineHeight: "31px", fontWeight: 800 }}>{b.title}</div>

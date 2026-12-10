@@ -5,8 +5,20 @@ import { ThemeProvider } from "./theme";
 import "./index.css";
 
 if (import.meta.env.PROD) {
-  // skipWaiting уже в воркере: при обновлении страница один раз перезагрузится и отдаст новую версию.
-  registerSW({ immediate: true });
+  // skipWaiting и clientsClaim уже в воркере. На следующем открытии (и когда приложение
+  // снова становится видимым) проверяем обновление; после активации страница один раз
+  // перезагружается и отдаёт новую сборку.
+  registerSW({
+    immediate: true,
+    onRegisteredSW(_url, registration) {
+      if (!registration) return;
+      const check = () => { registration.update().catch(() => { /* нет сети */ }); };
+      check();
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") check();
+      });
+    },
+  });
 }
 
 const root = document.getElementById("root");
