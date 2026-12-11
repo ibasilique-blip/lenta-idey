@@ -8,7 +8,8 @@ import {
   themeById, withDaily,
 } from "./sidequest";
 import type { SideQuestState } from "./sidequest";
-import { DECKS_12, SOON_12, SOON_121 } from "./decks12";
+import { DECKS_12, SOON_12, CATALOG_121 } from "./decks12";
+import { BetaLabel, DesignShelf, DesignDemo, BookSources } from "./DesignBeta";
 import {
   TAG_NAME, focusSeconds, gainEp, gainOpen, gainOwn, gainQuiz, gainSeen, gainTry, isBoss, scoreMulti, soonPitch,
 } from "./model";
@@ -235,7 +236,7 @@ const BOOK_SEED: Book[] = [
   { id: "f5", title: "Короткие интервью с подонками", author: "Дэвид Фостер Уоллес", kind: "fic", hue: "#B8893A", ink: "", track: "", blurb: "" },
   { id: "f6", title: "Почти 100 привидений", author: "Павел Пако", kind: "fic", hue: "#6E7D4F", ink: "", track: "", blurb: "" },
 ];
-export const BOOKS: Book[] = BOOK_SEED.map((b) => DECKS_12[b.id] ?? b).concat(SOON_12, SOON_121);
+export const BOOKS: Book[] = BOOK_SEED.map((b) => DECKS_12[b.id] ?? b).concat(SOON_12, CATALOG_121);
 function bookOfKey(k: string): Book | undefined {
   return BOOKS.find((b) => b.id === k.split(":")[0]);
 }
@@ -340,7 +341,7 @@ function makeFloor(): Store {
   });
   f.own["focus:1:1"] = "постоянные скачки внимания, особенно если что то цепляет и отвлекаешься основного процесса и потом про него забываешь";
   f.want = ["n6", "n8", "n9", "f4"];
-  f.pos = { book: "thoughts", ep: 3, i: 3 };
+  // У базовой точки нет активного чтения. Иначе при первом запуске она заслоняет pos из IndexedDB и кода KL1.
   f.sq = emptySq();
   return f;
 }
@@ -439,6 +440,8 @@ function fontFor(len: number): number { return len <= 110 ? 26 : len <= 190 ? 23
 function buzz() { try { const n = navigator as unknown as { vibrate?: (p: number) => boolean }; if (n.vibrate) n.vibrate(8); } catch (e) { /* нет вибрации */ } }
 
 const PILOTS = BOOKS.filter((b) => b.episodes);
+const RELEASED = PILOTS.filter((b) => !b.beta);
+const BETA = PILOTS.filter((b) => b.beta);
 const SOON = BOOKS.filter((b) => !b.episodes);
 type SoonFilter = "все" | DeckTag | "обычная";
 const SOON_FILTERS: { id: SoonFilter; label: string }[] = [
@@ -466,7 +469,7 @@ function soonGroup(b: Book): Exclude<SoonFilter, "все"> {
 }
 const CARDS: Record<string, { card: Card; book: Book; ep: number }> = {};
 PILOTS.forEach((b) => (b.episodes as Episode[]).forEach((e, ei) => e.cards.forEach((c, ci) => { CARDS[b.id + ":" + ei + ":" + ci] = { card: c, book: b, ep: ei }; })));
-const IDEA_KEYS = Object.keys(CARDS).filter((k) => CARDS[k].card.t === "idea");
+const IDEA_KEYS = Object.keys(CARDS).filter((k) => !CARDS[k].book.beta && CARDS[k].card.t === "idea");
 const MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 
@@ -482,7 +485,15 @@ function bookStats(b: Book, s: Store): { total: number; seen: number; eps: numbe
 }
 function nextPortion(s: Store, firstBook: string | null, skip?: { b: string; e: number }): { b: Book; e: number } | null {
   const first = firstBook ? PILOTS.find((b) => b.id === firstBook) : undefined;
-  const order = first ? [first, ...PILOTS.filter((b) => b.id !== first.id)] : PILOTS;
+  // В бете начинаем с полки. Дальше можно продолжить начатую книгу в «Сегодня».
+  if (first?.beta && s.pos?.book === first.id) {
+    const e = s.pos.ep;
+    if (first.episodes?.[e] && !s.done[first.id + ":" + e] && !(skip?.b === first.id && skip.e === e)) {
+      return { b: first, e };
+    }
+  }
+  const pool = first?.beta ? [...BETA, ...RELEASED] : RELEASED;
+  const order = first ? [first, ...pool.filter((b) => b.id !== first.id)] : pool;
   for (const b of order) {
     const eps = b.episodes as Episode[];
     for (let e = 0; e < eps.length; e++) {
@@ -500,7 +511,7 @@ function buildSummary(s: Store, extra?: string): string {
   L.push("Уровень " + lv.n + " («" + lv.name + "»), " + s.xp + " XP, серия: " + st + " " + plural(st, ["день", "дня", "дней"]));
   L.push("");
   L.push("Книги:");
-  PILOTS.forEach((b) => { const x = bookStats(b, s); L.push("• " + b.title + " — эпизодов " + x.doneEps + " из " + x.eps + ", карточек " + x.seen + " из " + x.total); });
+  PILOTS.forEach((b) => { const x = bookStats(b, s); L.push("• " + b.title + (b.beta ? " (бета)" : "") + " — эпизодов " + x.doneEps + " из " + x.eps + ", карточек " + x.seen + " из " + x.total); });
   const qs = Object.keys(s.quiz).map((k) => s.quiz[k]);
   const ok = qs.filter((q) => q.ok).length;
   L.push("");
@@ -624,7 +635,7 @@ function FocusTimer(p: { color: string; seconds?: number }) {
     </div>
   );
 }
-function NowTimer(p: { seconds: number; ink: string }) {
+function NowTimer(p: { seconds: number; ink: string; compact?: boolean }) {
   const calm = useMemo(reducedMotion, []);
   const [left, setLeft] = useState<number | null>(null);
   useEffect(() => {
@@ -635,6 +646,15 @@ function NowTimer(p: { seconds: number; ink: string }) {
   const running = left !== null && left > 0;
   const done = left === 0;
   const shown = left === null ? p.seconds : left;
+  if (p.compact) {
+    return (
+      <button type="button" className="kl-btn" onClick={() => setLeft(p.seconds)} disabled={running}
+        style={{ marginTop: 10, padding: "8px 12px", minHeight: 44, fontSize: 15, fontWeight: 700, width: "100%",
+          borderRadius: 14, color: p.ink, background: "transparent", border: "1.5px solid rgba(43,18,6,.35)" }}>
+        {running ? "Осталось " + shown + " с" : done ? "Ещё " + p.seconds + " с" : "Старт " + shown + " с · по желанию"}
+      </button>
+    );
+  }
   return (
     <div style={{ marginTop: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
@@ -1072,7 +1092,7 @@ export default function App() {
           <div style={{ marginTop: 16, borderRadius: 26, background: cont.b.hue, color: cont.b.ink, padding: "22px 20px 20px", position: "relative", overflow: "hidden", contain: "paint" }}>
             <div style={{ position: "absolute", right: 0, top: -50, width: 170, height: 170, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
             <div style={{ position: "relative" }}>
-              <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.85 }}>{doneToday > 0 ? "Ещё одна порция" : started ? "Продолжаем" : "Порция на сегодня"}</div>
+              <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: ".08em", textTransform: "uppercase", opacity: 0.85 }}>{cont.b.beta && "Бета · "}{doneToday > 0 ? "Ещё одна порция" : started ? "Продолжаем" : "Порция на сегодня"}</div>
               <div style={{ fontSize: 28, lineHeight: "31px", fontWeight: 800, marginTop: 10 }}>{contEp.title}</div>
               <div style={{ fontSize: 15, opacity: 0.9, marginTop: 8, lineHeight: "21px" }}>{contEp.tease}</div>
               <div style={{ fontSize: 14, opacity: 0.85, marginTop: 10 }}>{cont.b.title + " · эпизод " + (cont.e + 1) + " · " + contEp.cards.length + " " + plural(contEp.cards.length, ["карточка", "карточки", "карточек"]) + " · " + mins(contEp.cards.length, isBoss(cont.b))}</div>
@@ -1081,7 +1101,7 @@ export default function App() {
           </div>
         ) : (
           <div style={{ marginTop: 12, fontSize: 15, lineHeight: "21px", color: th.text.secondary }}>
-            Колоды пройдены. Вопрос дня — повод заглянуть завтра.{" "}
+            Основные колоды пройдены. Вопрос дня — повод заглянуть завтра.{" "}
             <button type="button" className="kl-btn" onClick={() => setTab("saved")} style={{ border: "none", background: "transparent", color: th.text.accent, fontWeight: 700, padding: 0, fontSize: 15 }}>Мои мысли</button>
           </div>
         )}
@@ -1127,14 +1147,18 @@ export default function App() {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 30, lineHeight: "34px", fontWeight: 800, letterSpacing: "-0.02em" }}>Полка</div>
-            <div style={{ fontSize: 15, color: th.text.secondary, marginTop: 4 }}>Книги с готовыми колодами</div>
             <button type="button" className="kl-btn" onClick={() => { const el = document.getElementById("soon"); if (el) el.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" }); }}
               style={{ marginTop: 10, border: "1px solid " + th.border.default, background: th.bg.subtle, color: th.text.primary, borderRadius: 999, padding: "8px 14px", minHeight: 36, fontSize: 14, fontWeight: 700 }}>{"К «скоро» · " + SOON.length}</button>
           </div>
           {topStats()}
         </div>
-        <div style={{ display: "grid", gap: 12, marginTop: 16 }}>
-          {PILOTS.map((b) => {
+        {BETA.length > 0 && (
+          <DesignShelf books={BETA} stats={(b) => bookStats(b, S)} wanted={S.want}
+            onOpen={(b) => setView({ n: "book", b: b.id })} />
+        )}
+        <h2 style={{ margin: "24px 0 12px", fontSize: 20, fontWeight: 800 }}>Готовые колоды</h2>
+        <div style={{ display: "grid", gap: 12 }}>
+          {RELEASED.map((b) => {
             const st = bookStats(b, S);
             return (
               <button key={b.id} className="kl-btn" onClick={() => setView({ n: "book", b: b.id })} style={{ position: "relative", overflow: "hidden", contain: "paint", textAlign: "left", border: "none", borderRadius: 20, background: b.hue, color: b.ink, padding: "18px 16px 18px 26px", display: "flex", alignItems: "center", gap: 14, minHeight: 124 }}>
@@ -1181,7 +1205,7 @@ export default function App() {
           );
         })}
 
-        <div style={{ marginTop: 28, fontSize: 13, lineHeight: "19px", color: th.text.tertiary, textAlign: "center" }}>Карточки — пересказ своими словами по описаниям и рецензиям, не цитаты из книг.</div>
+        <div style={{ marginTop: 28, fontSize: 13, lineHeight: "19px", color: th.text.tertiary, textAlign: "center" }}>Идеи книг пересказаны своими словами. Задания составлены для «Ленты идей».</div>
       </div>
     );
   }
@@ -1295,7 +1319,7 @@ export default function App() {
               return (
                 <button key={b.id} className="kl-btn" onClick={() => setView({ n: "book", b: b.id })} style={{ textAlign: "left", display: "flex", alignItems: "center", gap: 14, border: "none", borderRadius: 18, background: b.hue, color: b.ink, padding: "14px 16px" }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 18, fontWeight: 800 }}>{b.title}</div>
+                    <div style={{ fontSize: 18, fontWeight: 800 }}>{b.title}{b.beta && " · Бета"}</div>
                     <div style={{ fontSize: 13, opacity: 0.85, marginTop: 3 }}>{"Эпизодов " + st.doneEps + " из " + st.eps + " · карточек " + st.seen + " из " + st.total}</div>
                   </div>
                   <Ring pct={st.seen / st.total} size={52} stroke={6} color={b.ink} track={b.track}>{Math.round((st.seen / st.total) * 100) + "%"}</Ring>
@@ -1362,14 +1386,15 @@ export default function App() {
       <div style={wrap}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <button className="kl-btn" onClick={() => setView({ n: "main" })} style={quiet}>‹ Назад</button>
+          {b.beta && <BetaLabel />}
           {topStats()}
         </div>
-        <div style={{ position: "relative", overflow: "hidden", contain: "paint", marginTop: 14, borderRadius: 22, background: b.hue, color: b.ink, padding: "22px 20px 22px 30px" }}>
+        <div style={{ position: "relative", overflow: "hidden", contain: "paint", marginTop: 14, borderRadius: 22, background: b.hue, color: b.ink, padding: "22px 20px 22px 30px", overflowWrap: "anywhere" }}>
           <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 12, background: "rgba(0,0,0,0.18)" }} />
           <div style={{ position: "absolute", right: 0, bottom: -50, width: 170, height: 170, borderRadius: 99, background: "rgba(255,255,255,0.10)" }} />
           <div style={{ display: "flex", gap: 14, alignItems: "center", position: "relative" }}>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 28, lineHeight: "31px", fontWeight: 800 }}>{b.title}</div>
+              <div style={{ fontSize: b.beta ? "clamp(22px, 6.8vw, 28px)" : 28, lineHeight: b.beta ? "1.1" : "31px", fontWeight: 800, textWrap: b.beta ? "balance" : undefined }}>{b.title}</div>
               <div style={{ fontSize: 15, opacity: 0.9, marginTop: 6 }}>{b.author}</div>
               <div style={{ fontSize: 14, opacity: 0.85, marginTop: 10 }}>{b.blurb}</div>
             </div>
@@ -1408,7 +1433,9 @@ export default function App() {
             );
           })}
         </div>
-        <div style={{ fontSize: 13, lineHeight: "19px", color: th.text.tertiary, marginTop: 20 }}>Колода составлена по описанию издателя, рецензиям и конспектам. Это не цитаты, а пересказ ключевых идей. Полнее всего их раскрывает сама книга.</div>
+        {b.sources?.length ? <BookSources sources={b.sources} /> : (
+          <div style={{ fontSize: 13, lineHeight: "19px", color: th.text.tertiary, marginTop: 20 }}>Колода составлена по описанию издателя, рецензиям и конспектам. Это не цитаты, а пересказ ключевых идей. Полнее всего их раскрывает сама книга.</div>
+        )}
       </div>
     );
   }
@@ -1494,6 +1521,7 @@ export default function App() {
     const last = v.i === ep.cards.length - 1;
     const left = ep.cards.length - v.i - 1;
     const focus = S.focus;
+    const progressColor = b.beta && th.kind === "dark" ? b.ink : b.hue;
 
     // что ждёт действия
     let pending = false;
@@ -1504,6 +1532,7 @@ export default function App() {
     let content: ReactNode = null;
     let fs = fontFor(card.text.length);
     if (card.t === "recap") fs = 20;
+    if (card.demo) fs = 18;
 
     if (card.t === "hook") {
       const h = hookAns[k];
@@ -1658,13 +1687,14 @@ export default function App() {
         <div>
           {card.head ? <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 10 }}>{card.head}</div> : null}
           <div style={{ fontSize: fs, lineHeight: (fs + 8) + "px", fontWeight: 600 }}>{card.text}</div>
+          {card.demo && <DesignDemo kind={card.demo} />}
           {tried ? (
             <div className="kl-a" style={{ marginTop: 18, fontSize: 18, fontWeight: 800, animation: "kl-pop .4s ease both" }}>{"Сделано! +" + gainTry(b) + " XP."}</div>
           ) : skipped ? (
             <div className="kl-a" style={{ marginTop: 18, fontSize: 16, fontWeight: 700, animation: "kl-reveal .3s ease both" }}>Ок, без давления. Вернёшься, когда будет настроение.</div>
           ) : (
             <div>
-              <NowTimer key={k} seconds={card.seconds || 30} ink="#2B1206" />
+              <NowTimer key={k} seconds={card.seconds || 30} ink="#2B1206" compact={!!card.demo} />
               <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
                 <button className="kl-btn" onClick={() => takeIt(k)} style={{ flex: 2, border: "none", borderRadius: 16, padding: "16px 10px", fontSize: 18, fontWeight: 800, background: "#2B1206", color: "#FFF6E4" }}>{(card.cta || "Сделал") + " +" + gainTry(b)}</button>
                 <button className="kl-btn" onClick={() => skipIt(k)} style={{ flex: 1, border: "2px solid rgba(43,18,6,0.35)", borderRadius: 16, padding: "14px 6px", fontSize: 16, fontWeight: 700, background: "transparent", color: "#2B1206" }}>Не сейчас</button>
@@ -1736,7 +1766,7 @@ export default function App() {
         {focus ? (
           <div>
             <div>
-              <FocusTimer key={k} color={b.hue} seconds={focusSeconds(b)} />
+              <FocusTimer key={k} color={progressColor} seconds={focusSeconds(b)} />
             </div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 8, gap: 8 }}>
               <button className="kl-btn" aria-label="Выйти из эпизода" onClick={() => setView({ n: "main" })} style={{ border: "none", background: "transparent", color: th.text.tertiary, fontSize: 18, padding: "4px 8px" }}>✕</button>
@@ -1756,7 +1786,7 @@ export default function App() {
             </div>
             <div style={{ display: "flex", gap: 4, marginTop: 12 }}>
               {ep.cards.map((_, ci) => (
-                <div key={ci} style={{ flex: 1, height: 5, borderRadius: 99, background: ci <= v.i ? b.hue : th.fill.secondary, transition: "background .3s" }} />
+                <div key={ci} style={{ flex: 1, height: 5, borderRadius: 99, background: ci <= v.i ? progressColor : th.fill.secondary, transition: "background .3s" }} />
               ))}
             </div>
             <div style={{ fontSize: 13, color: th.text.secondary, textAlign: "center", marginTop: 8 }}>{goalText}</div>
@@ -1782,7 +1812,7 @@ export default function App() {
               ) : null}
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 600, opacity: 0.6 }}>
-              <span>{b.title}</span><span>{(v.i + 1) + " / " + ep.cards.length}</span>
+              <span>{b.beta && "Бета · "}{b.title}</span><span>{(v.i + 1) + " / " + ep.cards.length}</span>
             </div>
           </div>
         </div>
@@ -1811,7 +1841,7 @@ export default function App() {
         <div style={{ position: "relative", overflow: "hidden", borderRadius: 26, background: b.hue, color: b.ink, padding: "32px 22px 24px", textAlign: "center", minHeight: 380 }}>
           <Confetti />
           <div className="kl-a" style={{ width: 90, height: 90, borderRadius: 99, margin: "0 auto", background: b.ink, color: b.hue, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 48, fontWeight: 800, animation: "kl-pop .6s ease both" }}>✓</div>
-          <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: ".1em", textTransform: "uppercase", marginTop: 16, opacity: 0.85 }}>{bookDone ? "Книга пройдена" : "Эпизод пройден"}</div>
+          <div style={{ fontSize: 13, fontWeight: 800, letterSpacing: ".1em", textTransform: "uppercase", marginTop: 16, opacity: 0.85 }}>{b.beta && "Бета · "}{bookDone ? "Книга пройдена" : "Эпизод пройден"}</div>
           <div style={{ fontSize: 28, lineHeight: "32px", fontWeight: 800, marginTop: 8 }}>{bookDone ? b.title : ep.title}</div>
           <div style={{ display: "flex", justifyContent: "center", gap: 10, marginTop: 18, flexWrap: "wrap" }}>
             <span style={{ background: "rgba(255,255,255,0.2)", borderRadius: 99, padding: "8px 14px", fontWeight: 800 }}>{"+" + gainEp(b) + " XP"}</span>
@@ -1826,13 +1856,13 @@ export default function App() {
         {nxt && nxtEp ? (
           <div style={{ marginTop: 14, border: "1px solid " + th.border.default, background: th.bg.subtle, borderRadius: 22, padding: 18 }}>
             <div style={{ fontSize: 22, fontWeight: 800 }}>Ещё одну?</div>
-            <div style={{ fontSize: 15, color: th.text.secondary, marginTop: 6, lineHeight: "21px" }}>{(nxt.b.id === bid ? "" : nxt.b.title + " · ") + nxtEp.title + " — " + nxtEp.tease}</div>
+            <div style={{ fontSize: 15, color: th.text.secondary, marginTop: 6, lineHeight: "21px" }}>{nxt.b.beta && "Бета · "}{(nxt.b.id === bid ? "" : nxt.b.title + " · ") + nxtEp.title + " — " + nxtEp.tease}</div>
             <button className="kl-btn" onClick={() => openDeck(nxt.b.id, nxt.e)} style={{ ...bigBtn, marginTop: 14, background: th.fill.primary, color: th.text.onPrimary }}>{"Давай · " + mins(nxtEp.cards.length, isBoss(nxt.b))}</button>
             <button className="kl-btn" onClick={() => { setTab("today"); setView({ n: "main" }); }} style={{ ...bigBtn, marginTop: 8, background: "transparent", color: th.text.secondary, fontSize: 16, fontWeight: 600 }}>Хватит на сегодня</button>
           </div>
         ) : (
           <div style={{ marginTop: 14, border: "1px solid " + th.border.default, background: th.bg.subtle, borderRadius: 22, padding: 18 }}>
-            <div style={{ fontSize: 20, fontWeight: 800 }}>Это были все готовые эпизоды</div>
+            <div style={{ fontSize: 20, fontWeight: 800 }}>Все эпизоды на этой полке пройдены</div>
             <div style={{ fontSize: 15, color: th.text.secondary, marginTop: 6, lineHeight: "21px" }}>Повтори лучшее в «Моих мыслях» и отметь на полке, какую книгу собрать следующей.</div>
             <button className="kl-btn" onClick={() => { setTab("shelf"); setView({ n: "main" }); }} style={{ ...bigBtn, marginTop: 14, background: th.fill.primary, color: th.text.onPrimary }}>На полку</button>
           </div>

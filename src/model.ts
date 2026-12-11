@@ -28,6 +28,7 @@ export interface Card {
   steps?: StepQ[];
   claim?: string;
   seconds?: number;
+  demo?: "series" | "figure" | "type" | "depth";
 }
 
 export interface Episode { title: string; tease: string; cards: Card[] }
@@ -45,6 +46,8 @@ export interface Book {
   episodes?: Episode[];
   tag?: DeckTag;
   emoji?: string;
+  beta?: boolean;
+  sources?: { label: string; href: string }[];
 }
 
 export const TAG_NAME: Record<DeckTag, string> = {
