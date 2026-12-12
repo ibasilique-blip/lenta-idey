@@ -1,10 +1,12 @@
 import type { Book } from "../model";
+import { glazychev } from "./glazychev";
+import { bierut } from "./bierut";
 
 const trackL = "rgba(255,255,255,0.25)";
 const trackD = "rgba(0,0,0,0.16)";
 
-// Книги без колоды для 1.2.1. Старые id (до n21 и f8) не повторяем и не двигаем.
-export const SOON_121: Book[] = [
+// Порядок каталога 1.2.1 сохраняется и после замены заглушек готовыми книгами.
+export const CATALOG_121: Book[] = [
   {
     id: "n22", title: "Скафандр и бабочка", author: "Жан-Доминик Боби", kind: "nf", tag: "тизер", emoji: "🦋",
     hue: "#1F4E79", ink: "#F4F8FC", track: trackL,
@@ -158,16 +160,8 @@ export const SOON_121: Book[] = [
     hue: "#1B4F72", ink: "#F4F8FC", track: trackL,
     blurb: "Как из порядка вычитали беспорядок и назвали это наукой. История идеи, не учебник уравнений.",
   },
-  {
-    id: "n50", title: "Дизайн как он есть", author: "Вячеслав Глазычев", kind: "nf", emoji: "🏙️",
-    hue: "#5C6B73", ink: "#F4F7F8", track: trackL,
-    blurb: "Эссе о дизайне и городе. Колода — несколько ясных мыслей, без курса «стань дизайнером».",
-  },
-  {
-    id: "n51", title: "Теперь вы это видите", author: "Майкл Бейрут", kind: "nf", emoji: "👁️",
-    hue: "#111111", ink: "#F6F0E4", track: trackL,
-    blurb: "Заметки дизайнера о том, как смотреть на вещи вокруг. Обычный нон-фикшн, не самопомощь.",
-  },
+  glazychev,
+  bierut,
   {
     id: "n52", title: "Эпоха выгорающих супергероев", author: "Алексей Соловьев", kind: "nf", emoji: "🦸",
     hue: "#4C3B6E", ink: "#F6F3FF", track: trackL,
@@ -351,3 +345,5 @@ export const SOON_121: Book[] = [
     blurb: "Вымысел на материале настоящих людей науки. Тизер без того, кого автор выводит дальше.",
   },
 ];
+
+export const SOON_121 = CATALOG_121.filter((b) => !b.episodes);
