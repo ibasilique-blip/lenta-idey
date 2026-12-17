@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { browserLocal, browserIDB, hydrate } from "./progressPersistence";
 import type { CSSProperties, ReactNode, ChangeEvent, FocusEvent } from "react";
 import { useGrokTheme } from "./theme";
 import { SideQuestScreen, UnlockCountdown } from "./SideQuestView";
@@ -275,11 +276,10 @@ interface Store {
   // v6: побочный квест «Вопросы о себе». У старых сохранений поля нет — normStore подставляет пустое, XP не трогает.
   sq: SideQuestState;
 }
-const STORE_KEY = "kniga-lenta-v1";
 const EMPTY: Store = { xp: 0, streak: 0, last: "", days: [], seen: {}, done: {}, quiz: {}, tried: {}, saved: [], want: [], pos: null, skip: {}, opened: {}, own: {}, focus: true, seedV: 0, revs: [], sq: emptySq() };
 
 const APP_VERSION = "1.2.1";
-const REV = "v8";
+const REV = "v9";
 function normStore(o: unknown): Store | null {
   if (!o || typeof o !== "object") return null;
   const s: Store = { ...EMPTY, ...(o as Partial<Store>) };
@@ -320,45 +320,41 @@ function mergeStores(a: Store, b: Store): Store {
     sq: mergeSq(a.sq || emptySq(), b.sq || emptySq(), dayStr(0)),
   };
 }
-function answerIdx(c: Card): number { return c.t === "quiz" ? (c.correct as number) : c.end ? c.end.correct : c.ask ? c.ask.correct : 0; }
-// Базовая точка прогресса (на 2026-12-10, сводка v4). Накладывается на КАЖДОЙ загрузке как «пол» по максимуму вместе с тем, что уже есть в памяти; чтобы обновить — поменяй числа здесь.
-function makeFloor(): Store {
-  const D = "2026-12-10";
-  const f: Store = { ...EMPTY, seen: {}, done: {}, quiz: {}, tried: {}, skip: {}, opened: {}, own: {}, saved: [], want: [], days: [D], revs: [] };
-  f.xp = 782; f.streak = 1; f.last = D; f.focus = true; f.seedV = 1;
-  ["focus", "flow", "thoughts"].forEach((bid) => {
-    const bk = BOOKS.find((x) => x.id === bid);
-    ((bk && bk.episodes) || []).forEach((ep, ei) => {
-      f.done[bid + ":" + ei] = D;
-      ep.cards.forEach((c, ci) => {
-        const k = bid + ":" + ei + ":" + ci;
-        f.seen[k] = 1;
-        if ((c.t === "idea" && !c.end) || (c.t === "example" && c.flip)) f.opened[k] = 1;
-        if (c.t === "quiz" || c.end || c.ask) f.quiz[k] = { a: answerIdx(c), ok: true };
-        if (c.t === "try") f.tried[k] = D;
-      });
-    });
-  });
-  f.own["focus:1:1"] = "постоянные скачки внимания, особенно если что то цепляет и отвлекаешься основного процесса и потом про него забываешь";
-  f.want = ["n6", "n8", "n9", "f4"];
-  // У базовой точки нет активного чтения. Иначе при первом запуске она заслоняет pos из IndexedDB и кода KL1.
-  f.sq = emptySq();
-  return f;
-}
-
-function loadStore(): Store {
-  let s: Store = EMPTY;
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) { const n = normStore(JSON.parse(raw)); if (n) s = n; }
-  } catch (e) { /* хранилище недоступно */ }
-  s = { ...mergeStores(s, makeFloor()), seedV: 1 };
-  const sq = withDaily(s.sq, dayStr(0));
-  if (sq !== s.sq) s = { ...s, sq };
-  return s;
-}
+// No built-in progress. Legacy seedV is retained only when loaded/imported.
+function freshStore(): Store { return normStore({})!; }
 function encodeStore(s: Store): string { return JSON.stringify(s); }
-function decodeStore(raw: string): Store | null { try { return normStore(JSON.parse(raw)); } catch (e) { return null; } }
+function decodeStore(raw: string): Store | null {
+  try {
+    const o: unknown = JSON.parse(raw);
+    if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+    const v = o as Record<string, unknown>;
+    const map = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+    const finite = (x: unknown) => typeof x === "number" && Number.isFinite(x) && x >= 0;
+    const str = (x: unknown) => typeof x === "string";
+    if (!Object.keys(v).some(k => Object.prototype.hasOwnProperty.call(EMPTY, k))) return null;
+    for (const k of ["xp", "streak", "seedV"]) if (k in v && !finite(v[k])) return null;
+    if ("last" in v && !str(v.last)) return null;
+    if ("focus" in v && typeof v.focus !== "boolean") return null;
+    for (const k of ["saved", "want", "days", "revs"]) {
+      const a = v[k]; if (k in v && (!Array.isArray(a) || !a.every(str))) return null;
+    }
+    for (const k of ["seen", "opened", "done", "tried", "skip", "own", "quiz"]) {
+      if (!(k in v)) continue;
+      const bag = v[k]; if (!map(bag)) return null;
+      if (Object.keys(bag).some(key => ["__proto__", "constructor", "prototype"].includes(key))) return null;
+      for (const x of Object.values(bag)) {
+        if (k === "quiz") {
+          if (!map(x) || !finite(x.a) || typeof x.ok !== "boolean") return null;
+          if ("xp" in x && !finite(x.xp)) return null;
+          if ("picks" in x && (!Array.isArray(x.picks) || !x.picks.every(finite))) return null;
+        } else if (!(k === "seen" || k === "opened" ? finite(x) : str(x))) return null;
+      }
+    }
+    if ("pos" in v && v.pos !== null && (!map(v.pos) || !str(v.pos.book) || !finite(v.pos.ep) || !finite(v.pos.i))) return null;
+    if ("sq" in v && !map(v.sq)) return null;
+    return normStore(o);
+  } catch { return null; }
+}
 function toCode(s: Store): string {
   const json = JSON.stringify({ ...s, days: s.days.slice(-14) });
   return "KL1:" + btoa(encodeURIComponent(json).replace(/%([0-9A-F]{2})/g, (_m: string, h: string) => String.fromCharCode(parseInt(h, 16))));
@@ -369,38 +365,8 @@ function fromCode(code: string): Store | null {
     if (t.indexOf("KL1:") !== 0) return null;
     const bin = atob(t.slice(4));
     const json = decodeURIComponent(bin.split("").map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2)).join(""));
-    return normStore(JSON.parse(json));
+    return decodeStore(json);
   } catch (e) { return null; }
-}
-function idbOpen(): Promise<IDBDatabase> {
-  return new Promise((res, rej) => {
-    try {
-      const rq = indexedDB.open("kniga-lenta", 1);
-      rq.onupgradeneeded = () => { rq.result.createObjectStore("kv"); };
-      rq.onsuccess = () => res(rq.result);
-      rq.onerror = () => rej(rq.error);
-    } catch (e) { rej(e); }
-  });
-}
-async function idbGet(): Promise<string | null> {
-  const db = await idbOpen();
-  return new Promise((res, rej) => {
-    const rq = db.transaction("kv", "readonly").objectStore("kv").get("s");
-    rq.onsuccess = () => res(typeof rq.result === "string" ? rq.result : null);
-    rq.onerror = () => rej(rq.error);
-  });
-}
-async function idbPut(v: string): Promise<void> {
-  const db = await idbOpen();
-  return new Promise((res, rej) => {
-    const tx = db.transaction("kv", "readwrite");
-    tx.objectStore("kv").put(v, "s");
-    tx.oncomplete = () => res();
-    tx.onerror = () => rej(tx.error);
-  });
-}
-function storageWorks(): boolean {
-  try { localStorage.setItem("kl-test", "1"); localStorage.removeItem("kl-test"); return true; } catch (e) { return false; }
 }
 function dayStr(offset: number): string {
   const d = new Date(); d.setDate(d.getDate() + offset);
@@ -682,7 +648,9 @@ type View =
 
 export default function App() {
   const th = useGrokTheme();
-  const [S, setS] = useState<Store>(loadStore);
+  const [S, setS] = useState<Store>(freshStore);
+  const [hydrated, setHydrated] = useState(false);
+  const session = useRef<Awaited<ReturnType<typeof hydrate<Store>>> | null>(null);
   const [tab, setTab] = useState<Tab>("today");
   const [view, setView] = useState<View>({ n: "main" });
   const [dir, setDir] = useState<number>(1);
@@ -703,13 +671,13 @@ export default function App() {
   const [code, setCode] = useState<string>("");
   const [restore, setRestore] = useState<string>("");
   const [diag, setDiag] = useState<{ idb: boolean | null; persisted: boolean | null }>({ idb: null, persisted: null });
-  const idbReady = useRef(false);
   const Sref = useRef<Store | null>(null);
   Sref.current = S;
   const [saveInfo, setSaveInfo] = useState<{ ok: boolean | null; at: string }>({ ok: null, at: "" });
+  const [localOK, setLocalOK] = useState<boolean | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [more, setMore] = useState<boolean>(false);
-  const canSave = useMemo(storageWorks, []);
+  const canSave = saveInfo.ok === true;
   const goRef = useRef<(d: number) => void>(() => {});
   const [minute, setMinute] = useState(0);
   useEffect(() => {
@@ -718,50 +686,69 @@ export default function App() {
   }, []);
   const today = dayStr(0);
   useEffect(() => {
+    if (!hydrated) return;
     setS((s) => {
       const sq = withDaily(s.sq, today);
       return sq === s.sq ? s : { ...s, sq };
     });
-  }, [today, minute]);
+  }, [today, minute, hydrated]);
 
   useEffect(() => {
-    const json = encodeStore(S);
-    let ok = false;
-    try { localStorage.setItem(STORE_KEY, json); ok = localStorage.getItem(STORE_KEY) === json; } catch (e) { ok = false; }
-    setSaveInfo({ ok, at: new Date().toTimeString().slice(0, 8) });
-    if (idbReady.current) idbPut(json).catch(() => { /* ignore */ });
-  }, [S]);
-  useEffect(() => {
-    const flush = () => { const s = Sref.current; if (s) { try { localStorage.setItem(STORE_KEY, encodeStore(s)); } catch (e) { /* ignore */ } } };
-    window.addEventListener("pagehide", flush);
-    document.addEventListener("visibilitychange", flush);
-    return () => { window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", flush); };
-  }, []);
-  useEffect(() => {
     let alive = true;
-    (async () => {
-      let idbOk = false;
-      try {
-        const raw = await idbGet();
-        idbOk = true;
-        const o = raw ? decodeStore(raw) : null;
-        if (o && alive) setS((s) => {
-          const merged = mergeStores(s, o);
-          const sq = withDaily(merged.sq, dayStr(0));
-          return sq === merged.sq ? merged : { ...merged, sq };
-        });
-      } catch (e) { idbOk = false; }
-      idbReady.current = true;
-      let persisted: boolean | null = null;
-      try {
-        const st = (navigator as unknown as { storage?: { persist?: () => Promise<boolean> } }).storage;
-        if (st && st.persist) persisted = await st.persist();
-      } catch (e) { persisted = null; }
-      if (alive) setDiag({ idb: idbOk, persisted });
-      setS((s) => ({ ...s, revs: s.revs.indexOf(REV) >= 0 ? s.revs.slice() : [...s.revs, REV] }));
-    })();
-    return () => { alive = false; };
+    void hydrate(browserLocal(() => localStorage), browserIDB(() => indexedDB), {
+      empty: freshStore, decode: decodeStore, merge: mergeStores,
+      needsBackup: s => !s.revs.includes(REV),
+    }).then((loaded) => {
+      if (!alive) return;
+      const s = loaded.state;
+      session.current = loaded;
+      setS({ ...s, sq: withDaily(s.sq, dayStr(0)), revs: s.revs.includes(REV) ? s.revs : [...s.revs, REV] });
+      setLocalOK(loaded.localReadable);
+      setDiag(d => ({ ...d, idb: loaded.idbReadable }));
+      setHydrated(true);
+      void (async () => {
+        let persisted: boolean | null = null;
+        try { if (navigator.storage?.persist) persisted = await navigator.storage.persist(); } catch { /* optional */ }
+        if (alive) setDiag(d => ({ ...d, persisted }));
+      })();
+    }).catch(() => {
+      // Unexpected merge failure: protect BOTH original copies; allow local KL1 export/import only.
+      if (!alive) return;
+      setLocalOK(false); setDiag(d => ({ ...d, idb: false }));
+      setSaveInfo({ ok: false, at: "" }); setHydrated(true);
+    });
+    return () => { alive = false; session.current = null; };
   }, []);
+  useEffect(() => {
+    const loaded = session.current;
+    if (!hydrated || !loaded) return;
+    let alive = true;
+    const json = encodeStore(S);
+    const ok = loaded.saveLocal(json);
+    setLocalOK(ok);
+    setSaveInfo({ ok, at: new Date().toTimeString().slice(0, 8) });
+    void loaded.saveIDB(json).then(idb => {
+      if (!alive) return;
+      setDiag(d => ({ ...d, idb }));
+      setSaveInfo({ ok: ok || idb, at: new Date().toTimeString().slice(0, 8) });
+    });
+    return () => { alive = false; };
+  }, [S, hydrated]);
+  useEffect(() => {
+    if (!hydrated) return;
+    const flush = () => {
+      const s = Sref.current, loaded = session.current;
+      if (s && loaded) {
+        const json = encodeStore(s);
+        loaded.saveLocal(json);
+        void loaded.saveIDB(json);
+      }
+    };
+    const hidden = () => { if (document.visibilityState === "hidden") flush(); };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", hidden);
+    return () => { window.removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", hidden); };
+  }, [hydrated]);
 
   const deckKey = view.n === "deck" ? view.b + ":" + view.e + ":" + view.i : "";
   useEffect(() => {
@@ -975,6 +962,7 @@ export default function App() {
     showToast("Прогресс восстановлен: берём максимум");
   }
 
+  if (!hydrated) return <div role="status" style={{ padding: 24, color: th.text.primary, background: th.bg.base, minHeight: "100dvh" }}>Восстанавливаем локальный прогресс…</div>;
   const streak = shownStreak(S);
   const lv = levelOf(S.xp);
   const doneToday = Object.keys(S.done).filter((k) => S.done[k] === today).length;
@@ -1082,8 +1070,8 @@ export default function App() {
 
         {saveInfo.ok === false ? (
           <div style={{ marginTop: 14, background: th.fill.accentSubtle, borderRadius: 16, padding: "12px 14px", display: "flex", alignItems: "center", gap: 12 }}>
-            <div style={{ flex: 1, fontSize: 14, lineHeight: "20px" }}>Перед выходом нажми „Поделиться прогрессом“ и пришли сводку Читаке.</div>
-            <button className="kl-btn" onClick={() => { setTab("profile"); shareProgress(); }} style={{ flex: "none", border: "none", borderRadius: 12, background: th.fill.primary, color: th.text.onPrimary, padding: "9px 14px", fontSize: 14, fontWeight: 700 }}>Поделиться</button>
+            <div style={{ flex: 1, fontSize: 14, lineHeight: "20px" }}>Не удалось подтвердить сохранение. Скопируй код KL1 в личное безопасное место.</div>
+            <button className="kl-btn" onClick={() => { setTab("profile"); void copyCode(); }} style={{ flex: "none", border: "none", borderRadius: 12, background: th.fill.primary, color: th.text.onPrimary, padding: "9px 14px", fontSize: 14, fontWeight: 700 }}>Копировать код</button>
           </div>
         ) : null}
         {!cont ? <div style={{ marginTop: 16 }}>{questCard()}</div> : null}
@@ -1361,16 +1349,16 @@ export default function App() {
           <div style={{ marginTop: 12, background: th.fill.secondary, borderRadius: 16, padding: 14, fontSize: 14, lineHeight: "20px", whiteSpace: "pre-wrap", WebkitUserSelect: "text", userSelect: "text" }}>{shareText}</div>
         ) : null}
         <div style={{ fontSize: 18, fontWeight: 800, marginTop: 28 }}>Резервная копия</div>
-        <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 4, lineHeight: "20px" }}>Прогресс хранится в памяти этого приложения. Раз в пару дней копируй код в заметки: по нему всё вернётся, даже если память сбросится.</div>
+        <div style={{ fontSize: 14, color: th.text.secondary, marginTop: 4, lineHeight: "20px" }}>Код KL1 содержит личные данные и не зашифрован. Храни его приватно; не отправляй в публичные сервисы.</div>
         <button className="kl-btn" onClick={copyCode} style={{ ...bigBtn, marginTop: 12, background: th.fill.secondary, color: th.text.primary, fontSize: 17 }}>Скопировать код прогресса</button>
         {code ? <div style={{ marginTop: 10, background: th.fill.secondary, borderRadius: 14, padding: 12, fontSize: 12, lineHeight: "16px", wordBreak: "break-all", fontFamily: th.font.mono, WebkitUserSelect: "text", userSelect: "text", maxHeight: 120, overflow: "auto" }}>{code}</div> : null}
         <textarea className="kl-in" rows={3} value={restore} placeholder="Вставь код прогресса сюда" onChange={(e: ChangeEvent<HTMLTextAreaElement>) => setRestore(e.target.value)} style={{ width: "100%", boxSizing: "border-box", marginTop: 12, border: "1.5px solid " + th.border.strong, borderRadius: 14, padding: 12, background: th.bg.base, color: th.text.primary, resize: "none", WebkitUserSelect: "text", userSelect: "text" }} />
         <button className="kl-btn" disabled={!restore.trim()} onClick={doRestore} style={{ ...bigBtn, marginTop: 8, background: th.fill.secondary, color: th.text.primary, fontSize: 17, opacity: restore.trim() ? 1 : 0.45 }}>Восстановить из кода</button>
         <div style={{ marginTop: 14, fontSize: 12, lineHeight: "17px", color: th.text.tertiary }}>
-          {"Диагностика: память браузера — " + (canSave ? "работает" : "недоступна") + "; IndexedDB — " + (diag.idb === null ? "проверяю" : diag.idb ? "работает" : "недоступна") + "; постоянное хранение — " + (diag.persisted === null ? "неизвестно" : diag.persisted ? "разрешено" : "не разрешено") + "; версии страницы, видевшие эти данные: " + (S.revs.length ? S.revs.join(", ") : "—") + "; адрес: " + (function () { try { return location.origin; } catch (e) { return "—"; } })()}
+          {"Диагностика: память браузера — " + (localOK === null ? "проверяю" : localOK ? "работает" : "недоступна или защищена от записи") + "; IndexedDB — " + (diag.idb === null ? "проверяю" : diag.idb ? "работает" : "недоступна") + "; постоянное хранение — " + (diag.persisted === null ? "неизвестно" : diag.persisted ? "разрешено" : "не разрешено") + "; версии страницы, видевшие эти данные: " + (S.revs.length ? S.revs.join(", ") : "—") + "; адрес: " + (function () { try { return location.origin; } catch (e) { return "—"; } })()}
         </div>
         <div style={{ marginTop: 24, fontSize: 13, lineHeight: "19px", color: th.text.tertiary, textAlign: "center" }}>
-          {canSave ? "Прогресс, серия, звёзды и ответы на вопросы хранятся на этом устройстве." : "В этом окне прогресс не сохраняется после закрытия. Открой страницу в браузере."}
+          {canSave ? "Прогресс сохраняется локально. Если одно из хранилищ недоступно, сохрани отдельный код KL1." : "Запись не подтверждена. Сохрани код KL1; не очищай данные браузера."}
           <br />{"Версия " + APP_VERSION + " · 10 декабря 2026"}
         </div>
       </div>
